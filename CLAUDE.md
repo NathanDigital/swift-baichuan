@@ -1,0 +1,52 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project
+
+- `swift-baichuan`: a pure-Swift library for Baichuan, the proprietary protocol that Reolink cameras and the Reolink app speak.
+- Package name `swift-baichuan`; library product and module `Baichuan`.
+- Reolink publishes no specification; "Baichuan" is the community's name for the protocol, from the vendor's own internal naming.
+- First goal: fetch one still image from a battery-powered Reolink Argus Eco Ultra on the local network.
+- The test camera is on the local network, at the host in `camera.local.env`; the protocol is worked out by reverse engineering against it.
+- All code in this package is Swift: no C, C++ or assembly targets.
+- Prefer Swift libraries for dependencies; a C library is allowed when no suitable Swift one exists.
+- Its first user is a downstream service that pins it by release tag with `exact:`.
+- Written from scratch: never copy or port code from `neolink` (AGPL-3.0) or any other project into this repository.
+- `docs/protocol.md` records what `neolink` and its forks know about the protocol; all of it is unverified until checked against the camera.
+- Nothing is implemented yet; no design is decided beyond what this file says.
+- During development, build and run on the Mac only, because only the host can broadcast to the camera.
+- The library moves to Linux arm64 in the end: never use an API, framework or dependency that is unavailable on Linux.
+- Keep this file short: one single-line directive per line, and update it when the structure or a rule changes.
+
+## Commands
+
+- Build: `swift build`
+- Test: `swift test`
+- One test: append `--filter <SuiteOrTestName>` to the test command.
+- Lint: `swift format lint -s -r Sources Tests Package.swift`
+- Use the `swift` command line on the Mac, not an Xcode project or scheme.
+- Do not build in the Linux container during development; `docker/` is kept for the later move to Linux.
+
+## Toolchain
+
+- Swift is pinned to 6.4.2 on both platforms: `.swift-version` for the Mac, `docker/Dockerfile` for Linux; change them together.
+- On the Mac the toolchain comes from `swiftly`, which reads `.swift-version`; `.envrc` puts `~/.swiftly/bin` first on `PATH` through `direnv`, for this project only.
+- In a shell without the `direnv` hook, including Claude Code's, prefix each command: `direnv exec . swift build`.
+- Before building, check that `swift --version` reports `swift-6.4.2-RELEASE`, not Xcode's `swiftlang-` build; stop and say so if it does not.
+- `Package.swift` sets `platforms: [.macOS(.v26)]` for development only; it does not affect Linux.
+- The Linux image is Swift 6.4.2 on Ubuntu 26.04 from `docker/Dockerfile`; `docker/` is a copy of the downstream service's build image and must stay identical to it apart from the opening comment.
+- Never change the base image digest, Swift version or signing key here; change them in the downstream service's repository and copy the directory again.
+- `Package.swift` starts with `// swift-tools-version: 6.4` and sets `swiftLanguageModes: [.v6]`.
+- Every target, tests included, has the `swiftSettings` in `Package.swift`; never remove or weaken one, and never use `unsafeFlags`.
+- Commit `Package.resolved` if a dependency is ever added.
+
+## Conventions
+
+- Use Swift Testing, never XCTest.
+- No sequence of received bytes may trap, allocate without bound or leave a parser unable to recover.
+- Never mark a behaviour verified until it has run against the real camera or a capture from it.
+- Never commit a camera's UID, password or an unredacted capture that holds them.
+- The test camera's host, UID and credentials live in the git-ignored `camera.local.env`; read them from there, never hard-code them.
+- Follow the Swift API Design Guidelines; every public declaration has a `///` comment starting with a one-sentence summary.
+- Documentation for people working on the library goes in `/docs`; `README.md` is for people using it.

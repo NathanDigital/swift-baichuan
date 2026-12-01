@@ -1,0 +1,27 @@
+# SwiftPM
+.build/
+.swiftpm/
+Packages/
+*.swiftmodule
+
+# Xcode
+xcuserdata/
+DerivedData/
+*.xcodeproj/
+*.xcworkspace/
+
+# Editors
+.vscode/
+.idea/
+*.swp
+*~
+
+# macOS
+.DS_Store
+._*
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Local camera details (UID, password); never commit
+camera.local.env

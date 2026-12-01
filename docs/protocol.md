@@ -1,0 +1,455 @@
+# The Baichuan protocol
+
+What is publicly known about Baichuan, gathered by reading `neolink` and its recently active forks.
+It is the starting map for this library, not a specification.
+
+## Status of this document
+
+- **Unverified unless marked.** A statement has been checked against our camera only where a "Verified against the camera" note says so. Each section gains such a note only once that has happened.
+- **Source read:** `QuantumEntangledAndy/neolink` at `6e05e78` (2025-01-30), the maintained continuation of `thirtythreeforty/neolink`, plus its `dissector/` notes. Forks are listed under [Findings from forks](#findings-from-forks).
+- **Licence boundary:** neolink is AGPL-3.0. This document records protocol facts (layouts, constants, sequences) in our own words. No neolink code is reproduced here and none may be ported into this repository.
+- Where neolink's code and its own notes disagree, the code is followed and the disagreement is noted.
+- All multi-byte integers are little-endian unless stated.
+
+## Test hardware
+
+The camera this library is developed against, as the Reolink app's Device Info screen showed it on 2026-12-02.
+
+| Detail | Value |
+|---|---|
+| Model | Argus Eco Ultra (battery powered, 8MP) |
+| Firmware version | `v3.0.0.4643_25042715` |
+| Build number | `build 25042715` |
+| Hardware version | `BIPC_560MIX16M35B238MP` |
+| Config version | `v3.0.0.0` |
+| Storage | 58.93 GB card |
+| Network | Wi-Fi |
+
+The device name, IP address, UID and MAC address are kept in the git-ignored `camera.local.env`, not here.
+
+## Layers
+
+| Layer | What it carries | Used when |
+|---|---|---|
+| TCP, port 9000 | A plain byte stream of BC messages | Mains-powered cameras and NVRs |
+| BcUDP | A reliable, ordered byte stream built on UDP datagrams, set up by a discovery handshake | Battery cameras, and any camera reached through Reolink's servers |
+| BC message | Header, optional "extension" XML, optional payload (XML or binary) | Always |
+| BcMedia | Framed video and audio inside the binary payloads of video messages | Live video only |
+
+Battery cameras such as the Argus line are expected to speak BcUDP only. Neolink first tries a TCP login on port 9000 and falls back to UDP discovery, which **requires the camera's UID**.
+
+For the first goal (one still image), the path is: UDP discovery, BcUDP stream, login, snapshot request (message 109), logout, disconnect.
+
+## BcUDP
+
+Every datagram starts with a 4-byte magic that selects one of three kinds.
+
+| Kind | Magic (bytes on the wire) | Purpose |
+|---|---|---|
+| Discovery | `3a cf 87 2a` | Obfuscated XML used to set up, keep alive and tear down a connection |
+| Ack | `20 cf 87 2a` | Acknowledges data packets |
+| Data | `10 cf 87 2a` | Carries a slice of the BC byte stream |
+
+### Discovery datagram
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Magic |
+| 4 | 4 | Payload length in bytes |
+| 8 | 4 | Always 1 |
+| 12 | 4 | Transaction id (`tid`) |
+| 16 | 4 | Checksum of the obfuscated payload |
+| 20 | n | Obfuscated XML |
+
+- **Transaction id:** chosen by the sender of a request and echoed in the reply. Neolink uses a random value from 0 to 255. Two forks found that concurrent requests must not share one and that 0 should be avoided.
+- **Obfuscation:** XOR with a 32-byte repeating keystream. The keystream is eight 32-bit words, each with the `tid` added, written out little-endian in order. The words are `0x1f2d3c4b 0x5a6c7f8d 0x38172e4b 0x8271635a 0x863f1a2b 0xa5c6f7d8 0x8371e1b4 0x17f2d3a5`. Encoding and decoding are the same operation.
+- **Checksum:** computed over the obfuscated bytes. Neolink's notes give polynomial `0x04c11db7`, initial value 0 and no final XOR. From how the code drives its CRC library, this is the ordinary bit-reflected CRC-32 with the register starting at 0 and no final inversion. That reading is ours and needs checking against a capture.
+- **XML:** a `<P2P>` root with exactly one child element naming the message. There is no XML declaration.
+
+**Verified against the camera (2026-12-02):** the header layout, the obfuscation and the checksum. The camera accepted a `C2D_C` built this way, and its `D2C_C_R` and `D2C_HB` decoded to the XML below with checksums matching the bit-reflected CRC-32 (polynomial `0xedb88320` reflected), initial value 0, no final XOR. Four other CRC-32 variants did not match. The camera's replies put a newline after every tag. Its own `D2C_HB` used transaction id 426, so ids above 255 occur.
+
+### Local discovery handshake
+
+This is the only path needed on the LAN.
+
+1. The client binds a UDP socket. Neolink picks a random port from 53500 to 53999 and enables broadcast.
+2. The client sends `C2D_C` to the camera's address on ports 2018 and 2015, and to the broadcast addresses on the same ports.
+3. The camera replies with `D2C_C_R` from the address and port that all later traffic uses.
+4. The connection is open. The client starts heartbeats and can send data.
+
+`C2D_C` (client to device, connect):
+
+```xml
+<P2P><C2D_C>
+  <uid>CAMERA-UID</uid>
+  <cli><port>CLIENT-UDP-PORT</port></cli>
+  <cid>CLIENT-ID</cid>
+  <mtu>1350</mtu>
+  <debug>0</debug>
+  <p>MAC</p>
+</C2D_C></P2P>
+```
+
+- `cid` is a random signed 32-bit number the client invents. It can be negative.
+- `p` names the client platform; `MAC` and `WIN` have been seen.
+
+`D2C_C_R` (device to client, connect reply):
+
+```xml
+<P2P><D2C_C_R>
+  <timer><def>3000</def><hb>10000</hb><hbt>60000</hbt></timer>
+  <rsp>0</rsp>
+  <cid>CLIENT-ID</cid>
+  <did>DEVICE-ID</did>
+</D2C_C_R></P2P>
+```
+
+- `did` is the camera's id for this connection.
+- `rsp` is 0 on success; -3 has been seen on failure.
+- `timer` is not understood. The names suggest a default timeout, heartbeat interval and heartbeat timeout in milliseconds.
+
+Timing in neolink: a request is resent every 500 ms until answered, and abandoned after 15 s.
+
+**Verified against the camera (2026-12-02), from one probe run with a throwaway script:**
+
+- While asleep the camera does not answer ARP or ping, so the Mac could not send it a unicast datagram at all ("host is down"). 15 s of unicast `C2D_C` to ports 2018 and 2015 got nothing.
+- Adding `C2D_C` broadcasts (to `255.255.255.255` and the subnet broadcast address, ports 2018 and 2015) got a `D2C_C_R` after 9.3 s and 19 sends at 500 ms. Which address and port did it is not established, nor is it proven that the broadcast woke the camera rather than something else.
+- The reply came from the camera's own address, source port 23328, to the port the client sent from. `rsp` was 0, `cid` echoed ours, and the `timer` values were exactly those shown above.
+- The camera repeated `D2C_C_R` twice more at 500 ms intervals with the same transaction id as the request, then sent a `D2C_HB` about 2.5 s after the first reply, before the client had sent any heartbeat.
+- `C2D_DISC` sent to the reply port drew no answer within 0.5 s.
+
+### Other discovery messages
+
+| Element | Direction | Meaning |
+|---|---|---|
+| `C2D_HB` | Client to camera | Heartbeat carrying `cid` and `did`. Neolink sends one per second for the life of the connection. |
+| `D2C_HB` | Camera to client | Heartbeat from the camera. |
+| `C2D_DISC` | Client to camera | Disconnect, carrying `cid` and `did`. Sent after logout. |
+| `D2C_DISC` | Camera to client | The camera is closing the connection. |
+| `C2D_S` | Client, broadcast to port 2015 | "Who is there?" with the client's reply port. Per neolink's notes the camera answers on port 3000 with a binary blob holding its name, address, TCP port and UID. Neolink does not parse it. |
+| `D2C_T`, `C2D_T`, `C2D_A`, `D2C_CFM` | Both | Used when the connection is arranged through Reolink's servers. Some cameras also send `D2C_CFM` before login. |
+| `C2M_Q`, `M2C_Q_R`, `C2R_C`, `R2C_T`, `R2C_C_R`, `C2R_CFM`, `C2R_HB`, `R2C_DISC` | Client and Reolink servers | Remote lookup, NAT traversal and relay through `p2p.reolink.com` and its numbered siblings on port 9999. Out of scope for LAN use. |
+
+### Data datagram
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Magic |
+| 4 | 4 | Connection id (signed) |
+| 8 | 4 | Always 0 |
+| 12 | 4 | Packet id |
+| 16 | 4 | Payload length |
+| 20 | n | Payload |
+
+- **Connection id:** the *recipient's* id. The client puts `did` in what it sends and sees `cid` in what it receives.
+- **Packet id:** starts at 0 and increases by one per packet, separately in each direction.
+- **Payload:** the next bytes of the BC stream. A BC message may span many packets and a packet may hold the end of one message and the start of the next. Neolink sends at most 1330 bytes of payload (1350 less the header).
+
+### Ack datagram
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Magic |
+| 4 | 4 | Connection id (signed), the recipient's |
+| 8 | 4 | Always 0 |
+| 12 | 4 | 0 normally; `0xffffffff` when nothing has been received yet |
+| 16 | 4 | Id of the last packet received in order; `0xffffffff` when none |
+| 20 | 4 | A latency-like number (see below) |
+| 24 | 4 | Payload length |
+| 28 | n | Payload |
+
+- **Payload:** one byte per packet after the acknowledged id, 1 for received and 0 for missing, up to the highest packet seen. It is empty when nothing is out of order.
+- **Latency field:** the official client appears to send an average interval between acks in microseconds, refreshed once a second, starting at 0. One fork reports the camera sizes its send window from this number and that a large fixed value (1,000,000) gave much higher throughput over a relay.
+- Neolink's notes say the camera drops the connection if the payload grows to about 205 bytes.
+
+### Reliability rules as neolink implements them
+
+- The client sends an ack every 10 ms, matching the official client. Too few acks and the camera abandons the connection.
+- The client resends every unacknowledged data packet every 500 ms.
+- On receiving an ack, the client forgets every sent packet up to the acknowledged id, and any later one marked 1.
+- Received packets are handed up strictly in order; packets that arrive early wait.
+- If nothing arrives for 10 s the connection is treated as dead.
+
+## BC messages
+
+### Header
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | Magic, bytes `f0 de bc 0a` |
+| 4 | 4 | Message id: which operation this is |
+| 8 | 4 | Body length: everything after the header |
+| 12 | 1 | Channel id: 0 for a standalone camera, the channel on an NVR |
+| 13 | 1 | Stream type: 0 for the main ("clear") stream, 1 for the sub ("fluent") stream |
+| 14 | 2 | Message number: chosen by the requester, echoed in replies |
+| 16 | 2 | Response code, or the encryption request during login |
+| 18 | 2 | Message class |
+| 20 | 4 | Payload offset; present only for some classes |
+
+Neolink's older notes describe bytes 12 to 15 as one "encryption offset" field. The code treats them as the three fields above and uses only the channel id byte as the cipher offset.
+
+**Message class** decides the header length:
+
+| Class | Header | Use |
+|---|---|---|
+| `0x6514` | 20 bytes | Legacy. Only the first login message. |
+| `0x6614` | 20 bytes | Modern without payload offset. The camera's reply to the first login message. |
+| `0x6414` | 24 bytes | Modern with payload offset. What neolink sends for every request after the first. |
+| `0x0000` | 24 bytes | Modern with payload offset. Most replies from the camera. |
+
+**Response code:** 0 in requests. In replies it follows HTTP: 200 for success, 400 for a bad request. Snapshot data uses 201 to mark the last piece.
+
+**Other magics:** neolink also accepts `a0 cd ed 0f`, seen on some replies and described as the device-to-device form. One fork accepts an all-zero magic from one NVR firmware, and another skips a stray 4-byte prefix sent by one camera model.
+
+### Body
+
+The body is an optional extension followed by an optional payload.
+
+- With a payload offset in the header, the first *offset* bytes are the extension and the rest is the payload.
+- With an offset of 0, or no offset field, the whole body is payload.
+- A body length of 0 is a header-only message, used for acknowledgements and simple requests.
+
+**Extension:** XML with an `<Extension version="1.1">` root. It describes the payload. Known children:
+
+| Element | Meaning |
+|---|---|
+| `binaryData` | 1 when the payload is binary |
+| `channelId` | Channel the request is for |
+| `userName`, `token` | Used by the ability query |
+| `encryptLen` | With full AES, how much of a binary payload is encrypted |
+| `checkPos`, `checkValue` | Seen on encrypted binary; purpose not established |
+| `rfId` | PIR sensor id |
+
+**Payload:** XML with a `<body>` root, or raw binary. Both XML forms start with `<?xml version="1.0" encoding="UTF-8" ?>`.
+
+**Binary mode:** once a message carries `binaryData` set to 1, later messages with the same message number and no extension are also binary. Neolink tracks this per message number.
+
+### Requests, replies and pushes
+
+- The client numbers its requests with a 16-bit counter starting at 0. A reply carries the same message id and number.
+- Long binary transfers arrive as many messages sharing one number.
+- The camera also starts exchanges of its own. Neolink handles these by message id alone.
+
+## Encryption
+
+### Negotiation
+
+The first login message carries the client's request in the response code field. The camera's reply carries its choice in the same field.
+
+| Client sends | Meaning |
+|---|---|
+| `0xdc00` | No encryption |
+| `0xdc01` | XOR scheme at most |
+| `0xdc12` | AES at most. Neolink's default. |
+
+| Camera replies | Meaning |
+|---|---|
+| `0xdd00` | No encryption |
+| `0xdd01` | XOR scheme ("BCEncrypt") |
+| `0xdd02` | AES for XML only |
+| `0xdd12` | AES for XML and binary ("full AES") |
+
+- Neolink rejects any other value. Its test data holds a reply of `0xdd03` from an Argus 2, a battery camera, with a nonce in a different format. Nothing in neolink or the forks handles it.
+- One fork reports that firmware from November 2026 on an E1 ignores a first login message that does not ask for AES.
+
+### XOR scheme
+
+Each byte is XORed with a byte of the fixed key `1f 2d 3c 4b 5a 69 78 ff` and with the offset. For byte *i*, the key byte is at index *(offset + i) mod 8*. The offset is the header's channel id. The same operation encrypts and decrypts.
+
+### AES
+
+- **Cipher:** AES-128 in CFB mode with 128-bit feedback.
+- **IV:** the 16 ASCII bytes `0123456789abcdef`.
+- **Key:** join the login nonce, a hyphen and the plain-text password; take the MD5; write it as upper-case hex; use the first 16 characters as the key bytes.
+- **State:** the cipher restarts from the IV for every message. The extension and the payload are each encrypted separately from a fresh start. One fork confirmed the per-message reset by disassembling the official client.
+
+### What is encrypted
+
+- Extension and XML payload: always, with the negotiated scheme.
+- Login messages (id 1): never more than the XOR scheme, even after AES is chosen, because the nonce is still being exchanged.
+- Binary payloads: sent in the clear, except under full AES when the extension carries `encryptLen`. Neolink then decrypts the payload and keeps only the first `encryptLen` bytes. Whether bytes beyond that are plain data or absent is not established.
+
+## Login
+
+1. **Client:** message id 1, class `0x6514`, empty body, with the encryption request in the response code field.
+2. **Camera:** message id 1, class `0x6614`, response code `0xddXX`. The payload is XOR-encrypted XML holding the nonce.
+3. **Client:** message id 1, class `0x6414`, same message number, with hashed credentials.
+4. **Camera:** response code 200 and a `DeviceInfo` body on success. Anything else is a failure; a 400 with an empty body means bad credentials.
+
+Step 2 payload:
+
+```xml
+<body><Encryption version="1.1"><type>md5</type><nonce>NONCE</nonce></Encryption></body>
+```
+
+Step 3 payload:
+
+```xml
+<body>
+  <LoginUser version="1.1">
+    <userName>HASH-OF-USERNAME</userName>
+    <password>HASH-OF-PASSWORD</password>
+    <userVer>1</userVer>
+  </LoginUser>
+  <LoginNet version="1.1"><type>LAN</type><udpPort>0</udpPort></LoginNet>
+</body>
+```
+
+- **Hashes:** MD5 of the value joined directly to the nonce, as upper-case hex, cut to the first 31 characters.
+- An older form of step 1 carries a 1836-byte body: two 32-byte fields with the MD5 hex of the user name and password (31 characters and a zero byte), then zeros. Neolink now uses it only to probe whether a TCP port answers.
+- After login neolink asks for the user's abilities (message 151) and gates later requests on them.
+
+**Logout** is message id 2 with the same `LoginUser` and `LoginNet` body, but with the user name and password in plain text. Neolink does not wait for a reply. On UDP, `C2D_DISC` follows.
+
+## Operations relevant to a still image
+
+### Snapshot (message 109)
+
+Request: class `0x6414`, an extension holding `channelId`, and this payload:
+
+```xml
+<body>
+  <Snap version="1.1">
+    <channelId>0</channelId>
+    <logicChannel>0</logicChannel>
+    <time>0</time>
+    <fullFrame>0</fullFrame>
+    <streamType>main</streamType>
+  </Snap>
+</body>
+```
+
+- `streamType` is `main` or `sub`.
+
+Reply, in two parts:
+
+1. A message with the request's number, response code 200 and a `Snap` body holding `fileName` (such as `01_20230518140240.jpg`) and `pictureSize` in bytes.
+2. One or more messages with id 109 and a **different message number chosen by the camera**. Each has an extension with `binaryData` set to 1 and a binary payload. Response code 200 means more follows; 201 marks the last one, whose payload may be empty.
+
+The JPEG is the payloads joined in order.
+
+Three forks independently found that the image data can start arriving before the client has processed the first reply, so the client must be listening for any message 109 before it sends the request. They also reject a result shorter than `pictureSize` and cap the size they will accept.
+
+### Keep-alive (message 234)
+
+The camera sends this on UDP connections. Neolink answers with a header-only message of class `0x6414`, response code 200, and the same message number, channel and stream type.
+
+### Battery (messages 252 and 253)
+
+- **252:** pushed by the camera after login, and possibly on low battery. Body is a `BatteryList` of `BatteryInfo` entries.
+- **253:** requested by the client with an extension holding `channelId` and no payload. Reply is one `BatteryInfo`.
+
+`BatteryInfo` fields: `channelId`, `chargeStatus` (`charging`, `chargeComplete`, `none`), `adapterStatus` (`solarPanel` seen), `voltage`, `current`, `temperature`, `batteryPercent`, `lowPower`, `batteryVersion`.
+
+### Sleep and wake
+
+Neolink has no explicit wake message. A battery camera stays awake while a client is connected, so neolink saves power by disconnecting when idle and reconnecting on demand. How quickly a sleeping camera answers discovery is not documented.
+
+## Live video
+
+Not needed for a still, but it is the fallback if snapshot is refused: a key frame from the stream can be decoded into an image.
+
+### Start and stop (messages 3 and 4)
+
+Start is message 3, class `0x6414`, with this payload:
+
+```xml
+<body>
+  <Preview version="1.1">
+    <channelId>0</channelId>
+    <handle>0</handle>
+    <streamType>mainStream</streamType>
+  </Preview>
+</body>
+```
+
+| Stream | `streamType` | `handle` | Header stream type |
+|---|---|---|---|
+| Main | `mainStream` | 0 | 0 |
+| Sub | `subStream` | 256 | 1 |
+| Extern | `externStream` | 1024 | 0 |
+
+- The camera replies 200 with an extension setting `binaryData` to 1, then sends binary messages with the same number.
+- Stop is message 4 with the same `Preview` body less `streamType`.
+- Forks note that a handle must not be reused until its stop has completed, and that one model stops streaming over TCP unless pinged (message 93) about once a second.
+
+### BcMedia framing
+
+The binary payloads of message 3 form one continuous stream of media packets. Packet boundaries do not line up with message boundaries.
+
+| Packet | Magic (ASCII) | Header after the magic |
+|---|---|---|
+| Info v1 | `1001` | Header size (32), width, height, one unknown byte, frame rate, start time and end time as six bytes each (year since 1900, month, day, hour, minute, second), two reserved bytes |
+| Info v2 | `1002` | Same layout as v1 |
+| Key frame | `00dc` | Codec (`H264` or `H265`), payload size, extra header size, microseconds, one unknown word, then the extra header whose first word is a POSIX time |
+| Delta frame | `01dc` | Codec, payload size, extra header size, microseconds, one unknown word, then the extra header |
+| AAC | `05wb` | Payload size as 16 bits, repeated |
+| ADPCM | `01wb` | Payload size as 16 bits, repeated; then a 2-byte marker `00 01` and a 2-byte half block size; then DVI-4 data |
+
+- Sizes are 32-bit unless stated.
+- The first magic character of a video frame varies: neolink accepts `0` to `9` there (`00dc` to `90dc`, `01dc` to `91dc`). What the digit means is not established.
+- Every payload is padded with zeros to a multiple of 8 bytes.
+
+## Message ids
+
+Ids neolink upstream uses:
+
+| Id | Operation | Id | Operation |
+|---|---|---|---|
+| 1 | Login | 146 | Stream info list |
+| 2 | Logout | 151 | Ability info |
+| 3 | Start video | 190 | PTZ presets |
+| 4 | Stop video | 199 | Support info |
+| 10 | Talk ability | 201 | Talk config |
+| 11 | Talk reset | 202 | Talk data |
+| 18 | PTZ control | 208, 209 | Get, set LED state |
+| 19 | PTZ go to preset | 212, 213 | Get, set PIR alarm |
+| 23 | Reboot | 216, 217 | Set, get email task |
+| 31 | Request motion events | 234 | UDP keep-alive |
+| 33 | Motion event | 252 | Battery list (pushed) |
+| 36, 37 | Set, get service ports | 253 | Battery info |
+| 42, 43 | Get, set email | 263 | Play audio (siren) |
+| 58 | Ability support | 288 | Floodlight manual |
+| 59 | Update users | 290 | Floodlight tasks write |
+| 80 | Version | 291 | Floodlight status (pushed) |
+| 93 | Ping | 294, 295 | Get, set zoom and focus |
+| 104, 105 | Get, set general (clock) | 438 | Floodlight tasks read |
+| 109 | Snapshot | 114 | UID |
+| 124 | Push notification info | 141 | Test email |
+
+Added by the `MutuallyAssuredDeployment` fork, from disassembly of the official client: 5, 7, 8 (replay start, stop, alternate start), 13 to 16 (recording file lists), 56 and 57 (compression settings), 102 and 103 (disk list, format), 123 (replay seek), 142 (day records), 143 and 144 (download by time, stop), 175 (alarm video search), 381 (desktop replay).
+
+Message 114 returns the UID once logged in, which only helps for cameras reachable over TCP.
+
+## Findings from forks
+
+Of the 27 most recently pushed forks, these change the protocol code. Dates are the last commit on the branch read.
+
+| Fork (branch) | Date | What it adds to the picture |
+|---|---|---|
+| `JvdBBBB` (`fix/dc12-discovery`) | 2026-11-28 | New E1 firmware drops a first login message that does not request AES. |
+| `penguincam` (`penguincam`) | 2026-11-15 | Discovery transaction ids must be unique per open request and non-zero. Subscribe to motion events before requesting them. |
+| `0ry0n` (`fix/streaming-stability-and-protocol-compatibility`) | 2026-11-15 | Snapshot listener must be in place before the request. Bounds checks on extension and `encryptLen`. One stream per handle at a time. |
+| `ptrmu` (`stakecam/native-snapshots`) | 2026-11-13 | Same snapshot race. Caps on body length, snapshot size and the UDP reorder window (4096 packets). |
+| `szymonkaliski` (`dev`) | 2026-11-11 | Some cameras send a payload offset larger than the body length. |
+| `tonyperkins` (`master`) | 2026-11-10 | Rejects implausible sizes. Treats any ping reply as alive. Camera time zone sign is inverted. Original E1 sends MPEG-2 ADTS audio. |
+| `neolinkb500` (`b500-tcp-ping`) | 2026-11-08 | B500 stops sending video over TCP unless pinged about once a second. |
+| `rubioAl` (`vigia`) | 2026-11-06 | A generic "send this message id, return raw XML" command; an unknown extension need not end the connection. |
+| `MutuallyAssuredDeployment` (`master`) | 2026-11-06 | AES state resets per message (from disassembly). Replay, download and disk message ids. A stray 4-byte prefix before the magic on E1. |
+| `victorpicaud` (`master`) | 2026-10-27 | Resynchronises to the next header after corruption. Body cap of 16 MiB. Bounded reliable UDP that gives up on a packet that never arrives. Same snapshot race. Probes TCP with the configured credentials, since failed factory-default logins can be counted against the client. |
+| `gxmonto` (`univms`) | 2026-10-23 | The ack latency field controls the camera's send rate. Zeroed magic from one NVR. A push can arrive AES-encrypted before login finishes. |
+| `vertoforce` (`master`), `kempson`, `alxlg13` | 2026-10-21 and earlier | Talk-back pacing and parser tolerance; nothing that changes the wire format above. |
+
+A theme across forks: upstream neolink trusts lengths from the wire and can panic or stall on bad input. Our parser must bound every length before allocating and must survive any byte sequence.
+
+## Open questions for our camera
+
+These decide the first implementation and can only be answered by the test camera.
+
+1. **UID.** Local discovery needs it. The app shows it under Device Info, and ours is kept in the git-ignored `camera.local.env`. Still open: can it be learned on the LAN from the `C2D_S` broadcast reply?
+2. **Discovery ports.** Partly answered: a sleeping camera cannot be reached by unicast at all and answered once broadcasts were added. Still open: which broadcast address and port it listens on, and whether an awake camera answers unicast.
+3. **Encryption mode.** Which `0xddXX` does it return to a `0xdc12` request? A `0xdd03` reply, as from the Argus 2 sample, would be new ground.
+4. **Snapshot support.** Does it answer message 109, and does the image data come encrypted under full AES?
+5. **Checksum.** Answered: bit-reflected CRC-32, initial value 0, no final XOR.
+6. **Sleep.** Partly answered: it answered broadcast discovery after 9.3 s in one run. Still open: how much that varies, and how soon it sleeps again after a disconnect.
+7. **Ack behaviour.** What ack rate and latency value does it tolerate?
