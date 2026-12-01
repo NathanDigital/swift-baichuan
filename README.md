@@ -2,9 +2,9 @@
 
 A Swift library for Baichuan, the protocol that Reolink cameras and the Reolink app speak.
 
-It is at an early stage. So far it can fetch one still image from a battery-powered camera on the
-local network, which involves waking the camera, logging in and downloading a JPEG. It has been
-tested against one camera model, an Argus Eco Ultra.
+It is at an early stage. So far it can wake a battery-powered camera on the local network, log
+in, and read a still image, the battery state and a few details of the device. It has been tested
+against one camera model, an Argus Eco Ultra.
 
 ## Requirements
 
@@ -31,6 +31,21 @@ let camera = Camera(uid: "THE-CAMERA-UID", username: "admin", password: "the-dev
 let image = try await camera.captureStill()
 // image.bytes is a JPEG file; image.fileName is the camera's name for it.
 ```
+
+To do several things while the camera is awake, use one connection. Every connection wakes a
+battery camera, so one connection costs less power than several.
+
+```swift
+let (image, battery, info) = try await camera.withConnection { connection in
+  let battery = try await connection.batteryStatus()
+  let image = try await connection.captureStill(from: .sub)
+  return (image, battery, connection.deviceInfo)
+}
+print("\(info.type): battery at \(battery.percentage)%, \(battery.chargeStatus.rawValue)")
+```
+
+`camera.batteryStatus()` and `camera.deviceInfo()` each do one thing over a connection of their
+own, as `camera.captureStill()` does.
 
 - The UID is shown in the Reolink app under Device Info. The password is the one set on the camera
   itself, not a Reolink account password.

@@ -43,7 +43,7 @@ private actor FakeLink {
   @Test func logsInWithHashedCredentials() async throws {
     let camera = FakeCamera()
     let (session, link) = makeSession(camera)
-    let cipher = try await session.logIn(username: "admin", password: "example-password")
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
     #expect(cipher == .aes(key: Array("70D5996F158CCC67".utf8), encryptsBinary: true))
 
     let sent = await link.sent
@@ -60,6 +60,95 @@ private actor FakeLink {
     #expect(user.child(named: "password")?.text == "FEA71CF9DC003667AB46B7F655E20D6")
     #expect(body.child(named: "LoginNet")?.child(named: "type")?.text == "LAN")
     #expect(!text.contains("example-password"))
+  }
+
+  @Test func returnsWhatTheCameraSaysAboutItself() async throws {
+    let (session, _) = makeSession(FakeCamera())
+    let info = try await session.logIn(username: "admin", password: "example-password").deviceInfo
+    #expect(
+      info
+        == DeviceInfo(
+          type: "wifi_solo_ipc",
+          category: "IPC",
+          channelCount: 1,
+          hasSDCard: true,
+          resolution: Resolution(width: 3840, height: 2160),
+          streams: [
+            StreamDescription(
+              name: "mainStream", resolution: Resolution(width: 3840, height: 2160),
+              defaultFrameRate: 15, defaultBitRate: 2048),
+            StreamDescription(
+              name: "subStream", resolution: Resolution(width: 896, height: 512),
+              defaultFrameRate: 15, defaultBitRate: 672),
+          ]
+        ))
+  }
+
+  @Test func rejectsASuccessfulLoginWithoutDeviceInfo() async {
+    var camera = FakeCamera()
+    camera.loginReplyXML = "<body><Other /></body>"
+    let (session, _) = makeSession(camera)
+    await #expect(throws: CameraError.malformedResponse) {
+      try await session.logIn(username: "admin", password: "example-password")
+    }
+  }
+
+  @Test func readsTheBattery() async throws {
+    let (session, link) = makeSession(FakeCamera())
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    let status = try await session.batteryStatus(cipher: cipher, number: 5)
+    #expect(
+      status
+        == BatteryStatus(
+          percentage: 100, chargeStatus: .chargeComplete, powerSource: .adapter, voltage: 4181,
+          current: 0, temperature: 24, isLowPower: false))
+
+    let request = try #require(await link.sent.first { $0.id == CameraSession.batteryMessageID })
+    #expect(request.id == 253)
+    #expect(request.number == 5)
+    #expect(request.payload.isEmpty)
+    let description = String(decoding: try cipher.decrypt(request.extensionBytes), as: UTF8.self)
+    #expect(XMLNode(parsing: description)?.child(named: "channelId")?.text == "0")
+  }
+
+  @Test func readsBatteryStatesItHasNoNameFor() async throws {
+    var camera = FakeCamera()
+    camera.batteryXML = """
+      <body><BatteryInfo version="1.1"><chargeStatus>trickle</chargeStatus>
+      <adapterStatus>solarPanel</adapterStatus><batteryPercent>37</batteryPercent>
+      <lowPower>1</lowPower></BatteryInfo></body>
+      """
+    let (session, _) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    let status = try await session.batteryStatus(cipher: cipher, number: 2)
+    #expect(status.percentage == 37)
+    #expect(status.chargeStatus == BatteryStatus.ChargeStatus(rawValue: "trickle"))
+    #expect(status.powerSource == .solarPanel)
+    #expect(status.isLowPower)
+    #expect(status.voltage == 0)
+  }
+
+  @Test(arguments: [
+    "<body><BatteryInfo><voltage>1</voltage></BatteryInfo></body>", "<body />", "not xml",
+  ])
+  func rejectsABatteryReplyItCannotRead(xml: String) async throws {
+    var camera = FakeCamera()
+    camera.batteryXML = xml
+    let (session, _) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    await #expect(throws: CameraError.malformedResponse) {
+      try await session.batteryStatus(cipher: cipher, number: 2)
+    }
+  }
+
+  @Test func reportsARefusedBatteryRequest() async throws {
+    var camera = FakeCamera()
+    camera.batteryFailureCode = 400
+    let (session, _) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    await #expect(throws: CameraError.requestFailed(messageID: 253, responseCode: 400)) {
+      try await session.batteryStatus(cipher: cipher, number: 2)
+    }
   }
 
   @Test func reportsARejectedLoginWithTheAttemptsLeft() async {
@@ -87,9 +176,9 @@ private actor FakeLink {
     var camera = FakeCamera()
     camera.negotiationReply = negotiationReply
     let (session, _) = makeSession(camera)
-    let cipher = try await session.logIn(username: "admin", password: "example-password")
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
     #expect(cipher == camera.cipher)
-    let image = try await session.captureStill(from: .main, cipher: cipher)
+    let image = try await session.captureStill(from: .main, cipher: cipher, number: 1)
     #expect(image.bytes == camera.image)
     #expect(image.fileName == "01_20261202095801000.jpg")
   }
@@ -98,8 +187,8 @@ private actor FakeLink {
   func asksForTheRequestedStream(stream: VideoStream) async throws {
     let camera = FakeCamera()
     let (session, link) = makeSession(camera)
-    let cipher = try await session.logIn(username: "admin", password: "example-password")
-    _ = try await session.captureStill(from: stream, cipher: cipher)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    _ = try await session.captureStill(from: stream, cipher: cipher, number: 1)
     let request = try #require(await link.sent.first { $0.id == CameraSession.snapshotMessageID })
     let description = String(decoding: try cipher.decrypt(request.extensionBytes), as: UTF8.self)
     #expect(XMLNode(parsing: description)?.child(named: "channelId")?.text == "0")
@@ -110,8 +199,8 @@ private actor FakeLink {
 
   @Test func answersTheKeepAliveAndSkipsOtherPushes() async throws {
     let (session, link) = makeSession(FakeCamera())
-    let cipher = try await session.logIn(username: "admin", password: "example-password")
-    _ = try await session.captureStill(from: .main, cipher: cipher)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    _ = try await session.captureStill(from: .main, cipher: cipher, number: 1)
     let answers = await link.sent.filter { $0.id == CameraSession.keepAliveMessageID }
     #expect(answers == [BCMessage(id: 234, number: 0, responseCode: 200)])
   }
@@ -120,19 +209,20 @@ private actor FakeLink {
     var camera = FakeCamera()
     camera.sendsImageBeforeReply = true
     let (session, _) = makeSession(camera)
-    let cipher = try await session.logIn(username: "admin", password: "example-password")
-    #expect(try await session.captureStill(from: .main, cipher: cipher).bytes == camera.image)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    #expect(
+      try await session.captureStill(from: .main, cipher: cipher, number: 1).bytes == camera.image)
   }
 
   @Test func rejectsAnImageShorterThanAnnounced() async throws {
     var camera = FakeCamera()
     camera.announcedByteCount = camera.image.count + 1
     let (session, _) = makeSession(camera)
-    let cipher = try await session.logIn(username: "admin", password: "example-password")
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
     await #expect(
       throws: CameraError.incompleteImage(expectedByteCount: 25_001, receivedByteCount: 25_000)
     ) {
-      try await session.captureStill(from: .main, cipher: cipher)
+      try await session.captureStill(from: .main, cipher: cipher, number: 1)
     }
   }
 
@@ -141,9 +231,9 @@ private actor FakeLink {
     var camera = FakeCamera()
     camera.announcedByteCount = announcedByteCount
     let (session, _) = makeSession(camera)
-    let cipher = try await session.logIn(username: "admin", password: "example-password")
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
     await #expect(throws: CameraError.malformedResponse) {
-      try await session.captureStill(from: .main, cipher: cipher)
+      try await session.captureStill(from: .main, cipher: cipher, number: 1)
     }
   }
 
@@ -151,9 +241,9 @@ private actor FakeLink {
     var camera = FakeCamera()
     camera.snapshotFailureCode = 400
     let (session, _) = makeSession(camera)
-    let cipher = try await session.logIn(username: "admin", password: "example-password")
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
     await #expect(throws: CameraError.requestFailed(messageID: 109, responseCode: 400)) {
-      try await session.captureStill(from: .main, cipher: cipher)
+      try await session.captureStill(from: .main, cipher: cipher, number: 1)
     }
   }
 

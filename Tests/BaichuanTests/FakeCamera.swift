@@ -15,6 +15,86 @@ struct FakeCamera: Sendable {
   var announcedByteCount: Int?
   /// The response code for a snapshot request, when it is not a success.
   var snapshotFailureCode: UInt16?
+  /// The body of the reply to a successful login: the test camera's, less the fields that
+  /// identify it.
+  var loginReplyXML = """
+    <?xml version="1.0" encoding="UTF-8" ?>
+    <body>
+    <DeviceInfo version="1.1">
+    <IOInputPortNum>0</IOInputPortNum>
+    <IOOutputPortNum>0</IOOutputPortNum>
+    <diskNum>0</diskNum>
+    <type>wifi_solo_ipc</type>
+    <channelNum>1</channelNum>
+    <audioNum>1</audioNum>
+    <ipChannel>0</ipChannel>
+    <analogChnNum>1</analogChnNum>
+    <resolution>
+    <resolutionName>3840*2160</resolutionName>
+    <width>3840</width>
+    <height>2160</height>
+    </resolution>
+    <language>English</language>
+    <sdCard>1</sdCard>
+    <ptzMode>none</ptzMode>
+    <typeInfo>IPC</typeInfo>
+    <norm>NTSC</norm>
+    <osdFormat>MDY</osdFormat>
+    <userVer>1</userVer>
+    <authMode>0</authMode>
+    </DeviceInfo>
+    <StreamInfoList version="1.1">
+    <StreamInfo>
+    <channelBits>1</channelBits>
+    <encodeTable>
+    <type>mainStream</type>
+    <resolution>
+    <width>3840</width>
+    <height>2160</height>
+    </resolution>
+    <videoEncType>1</videoEncType>
+    <defaultFramerate>15</defaultFramerate>
+    <defaultBitrate>2048</defaultBitrate>
+    <framerateTable>15,12,10</framerateTable>
+    <bitrateTable>1024,1536,2048,3072,4096</bitrateTable>
+    </encodeTable>
+    <encodeTable>
+    <type>subStream</type>
+    <resolution>
+    <width>896</width>
+    <height>512</height>
+    </resolution>
+    <videoEncType>0</videoEncType>
+    <defaultFramerate>15</defaultFramerate>
+    <defaultBitrate>672</defaultBitrate>
+    <framerateTable>15,10</framerateTable>
+    <bitrateTable>64,128,160,192,256,384,512,672</bitrateTable>
+    </encodeTable>
+    </StreamInfo>
+    </StreamInfoList>
+    </body>
+
+    """
+  /// The body of the reply to a battery request, as the test camera sent it.
+  var batteryXML = """
+    <?xml version="1.0" encoding="UTF-8" ?>
+    <body>
+    <BatteryInfo version="1.1">
+    <channelId>0</channelId>
+    <chargeStatus>chargeComplete</chargeStatus>
+    <adapterStatus>adapter</adapterStatus>
+    <voltage>4181</voltage>
+    <current>0</current>
+    <temperature>24</temperature>
+    <batteryPercent>100</batteryPercent>
+    <lowPower>0</lowPower>
+    <batteryVersion>2</batteryVersion>
+    </BatteryInfo>
+    </body>
+
+    """
+  /// The response code for a battery request, when it is not a success.
+  var batteryFailureCode: UInt16?
   /// Whether the image data is sent ahead of the reply that announces it.
   var sendsImageBeforeReply = false
 
@@ -78,17 +158,23 @@ struct FakeCamera: Sendable {
           """
         return [try reply(to: message, code: 401, xml: xml, using: .xor)]
       }
-      let deviceInfo =
-        "\(declaration)\n<body>\n<DeviceInfo version=\"1.1\">\n<type>wifi_solo_ipc</type>\n</DeviceInfo>\n</body>\n"
       let battery = "\(declaration)\n<body>\n<BatteryList version=\"1.1\" />\n</body>\n"
       return [
-        try reply(to: message, xml: deviceInfo, using: .xor),
+        try reply(to: message, xml: loginReplyXML, using: .xor),
         BCMessage(
           id: CameraSession.keepAliveMessageID, number: 0, responseCode: 200, messageClass: 0),
         BCMessage(
           id: 252, number: 0, responseCode: 200, messageClass: 0,
           payload: try cipher.encrypt(Array(battery.utf8))),
       ]
+
+    case (CameraSession.batteryMessageID, _):
+      let text = String(decoding: try cipher.decrypt(message.extensionBytes), as: UTF8.self)
+      guard XMLNode(parsing: text)?.name == "Extension" else { throw UnexpectedMessage() }
+      if let batteryFailureCode {
+        return [try reply(to: message, code: batteryFailureCode, using: cipher)]
+      }
+      return [try reply(to: message, xml: batteryXML, using: cipher)]
 
     case (CameraSession.snapshotMessageID, _):
       let text = String(decoding: try cipher.decrypt(message.payload), as: UTF8.self)

@@ -1,7 +1,7 @@
 import Synchronization
 
 /// An open BcUDP connection: it keeps the connection alive and turns datagrams into BC messages.
-final class CameraConnection: Sendable {
+final class StreamConnection: Sendable {
   /// How often an acknowledgement is sent.
   static let acknowledgementInterval: Duration = .milliseconds(10)
 
@@ -57,9 +57,9 @@ final class CameraConnection: Sendable {
   static func withConnection<Result: Sendable>(
     to camera: DiscoveredCamera,
     over socket: UDPSocket,
-    _ body: (CameraConnection) async throws -> Result
+    _ body: (StreamConnection) async throws -> Result
   ) async throws -> Result {
-    let connection = CameraConnection(camera: camera, socket: socket)
+    let connection = StreamConnection(camera: camera, socket: socket)
     return try await withThrowingTaskGroup(of: Void.self) { group in
       defer {
         group.cancelAll()

@@ -367,6 +367,8 @@ The JPEG is the payloads joined in order.
 - Image data came as messages of 10,000 payload bytes, each with an extension holding `binaryData` 1 and `encryptLen` equal to the payload length; the whole payload is AES-encrypted from a fresh start.
 - The last message has response code 201, an extension with `encryptLen` 0 and no payload.
 - The payloads joined are a valid 3840 by 2160 JPEG of exactly `pictureSize` bytes (285,517 and 288,318 in two runs).
+- `streamType` `sub` is answered the same way with a smaller image (28,149 bytes).
+- A battery request, a main-stream snapshot and a sub-stream snapshot were answered in turn on one connection, numbered 1, 2 and 3.
 
 Three forks independently found that the image data can start arriving before the client has processed the first reply, so the client must be listening for any message 109 before it sends the request. They also reject a result shorter than `pictureSize` and cap the size they will accept.
 
@@ -380,6 +382,12 @@ The camera sends this on UDP connections. Neolink answers with a header-only mes
 
 - **252:** pushed by the camera after login, and possibly on low battery. Body is a `BatteryList` of `BatteryInfo` entries.
 - **253:** requested by the client with an extension holding `channelId` and no payload. Reply is one `BatteryInfo`.
+
+**Verified against the camera (2026-12-02):**
+
+- **252** arrives unasked about a second after login, as a `BatteryList` holding one `BatteryInfo`.
+- **253** with an AES-encrypted extension holding `channelId` 0 and no payload is answered in about 70 ms. The reply has the request's message number and a body of `<body><BatteryInfo version="1.1">…</BatteryInfo></body>`, with no `BatteryList` around it.
+- Values seen on mains power: `chargeStatus` `chargeComplete`, `adapterStatus` `adapter`, `voltage` 4181, `current` 0, `temperature` 23 and 24, `batteryPercent` 100, `lowPower` 0, `batteryVersion` 2. The units are not established; voltage looks like millivolts and temperature like degrees Celsius.
 
 `BatteryInfo` fields: `channelId`, `chargeStatus` (`charging`, `chargeComplete`, `none`), `adapterStatus` (`solarPanel` seen), `voltage`, `current`, `temperature`, `batteryPercent`, `lowPower`, `batteryVersion`.
 

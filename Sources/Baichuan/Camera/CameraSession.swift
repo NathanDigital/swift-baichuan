@@ -8,6 +8,9 @@ struct CameraSession: Sendable {
   /// The id of the snapshot message.
   static let snapshotMessageID: UInt32 = 109
 
+  /// The id of the battery request.
+  static let batteryMessageID: UInt32 = 253
+
   /// The id of the keep-alive message the camera sends on UDP connections.
   static let keepAliveMessageID: UInt32 = 234
 
@@ -20,11 +23,20 @@ struct CameraSession: Sendable {
   /// Sends one message to the camera.
   let send: @Sendable (BCMessage) async throws -> Void
 
-  /// Logs in and returns the cipher the camera chose for the rest of the session.
+  /// What a successful login establishes.
+  struct Login: Equatable, Sendable {
+    /// The cipher the camera chose for the rest of the session.
+    var cipher: BCCipher
+
+    /// What the camera said about itself.
+    var deviceInfo: DeviceInfo
+  }
+
+  /// Logs in.
   ///
   /// - Throws: ``CameraError/loginRejected(remainingAttempts:)`` when the camera rejects the
   ///   credentials.
-  func logIn(username: String, password: String) async throws -> BCCipher {
+  func logIn(username: String, password: String) async throws -> Login {
     let number: UInt16 = 0
     try await send(
       BCMessage(
@@ -69,7 +81,11 @@ struct CameraSession: Sendable {
     let reply = try await nextMessage(withID: Self.loginMessageID)
     switch reply.responseCode {
     case 200:
-      return cipher
+      let body = try Self.xml(BCCipher.xor(reply.payload, offset: reply.channelID))
+      guard let deviceInfo = DeviceInfo(loginReply: body) else {
+        throw CameraError.malformedResponse
+      }
+      return Login(cipher: cipher, deviceInfo: deviceInfo)
     case 401:
       let info = try? Self.xml(BCCipher.xor(reply.payload, offset: reply.channelID))
       let remaining = info?.child(named: "LoginErrInfo")?.child(named: "remainTimes")?.text
@@ -80,15 +96,30 @@ struct CameraSession: Sendable {
     }
   }
 
-  /// Asks the camera for a still image and collects it.
-  func captureStill(from stream: VideoStream, cipher: BCCipher) async throws -> StillImage {
-    let extensionXML = """
-      <?xml version="1.0" encoding="UTF-8" ?>
-      <Extension version="1.1">
-      <channelId>0</channelId>
-      </Extension>
+  /// Asks the camera for the state of its battery.
+  func batteryStatus(cipher: BCCipher, number: UInt16) async throws -> BatteryStatus {
+    try await send(
+      BCMessage(
+        id: Self.batteryMessageID,
+        number: number,
+        extensionBytes: try cipher.encrypt(Array(Self.channelExtensionXML.utf8))
+      )
+    )
+    let reply = try await nextMessage(withID: Self.batteryMessageID)
+    guard reply.responseCode == 200 else {
+      throw CameraError.requestFailed(messageID: reply.id, responseCode: reply.responseCode)
+    }
+    let body = try Self.xml(cipher.decrypt(reply.payload, offset: reply.channelID))
+    guard let status = body.child(named: "BatteryInfo").flatMap({ BatteryStatus($0) }) else {
+      throw CameraError.malformedResponse
+    }
+    return status
+  }
 
-      """
+  /// Asks the camera for a still image and collects it.
+  func captureStill(from stream: VideoStream, cipher: BCCipher, number: UInt16) async throws
+    -> StillImage
+  {
     let requestXML = """
       <?xml version="1.0" encoding="UTF-8" ?>
       <body>
@@ -105,8 +136,8 @@ struct CameraSession: Sendable {
     try await send(
       BCMessage(
         id: Self.snapshotMessageID,
-        number: 1,
-        extensionBytes: try cipher.encrypt(Array(extensionXML.utf8)),
+        number: number,
+        extensionBytes: try cipher.encrypt(Array(Self.channelExtensionXML.utf8)),
         payload: try cipher.encrypt(Array(requestXML.utf8))
       )
     )
@@ -190,6 +221,15 @@ struct CameraSession: Sendable {
     }
     throw CameraError.connectionClosed
   }
+
+  /// The extension that names channel 0, which requests about the camera itself carry.
+  private static let channelExtensionXML = """
+    <?xml version="1.0" encoding="UTF-8" ?>
+    <Extension version="1.1">
+    <channelId>0</channelId>
+    </Extension>
+
+    """
 
   private static func xml(_ bytes: [UInt8]) throws -> XMLNode {
     guard

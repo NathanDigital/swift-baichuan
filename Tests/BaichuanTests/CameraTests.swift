@@ -65,6 +65,46 @@ import Testing
     }
   }
 
+  @Test func doesSeveralThingsOverOneConnection() async throws {
+    let camera = FakeCamera()
+    try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
+      async let served: Void = Self.serve(camera, on: socket)
+      let (info, battery, first, second) = try await Self.client(
+        for: socket, password: camera.password
+      )
+      .withConnection { connection in
+        let battery = try await connection.batteryStatus()
+        let first = try await connection.captureStill()
+        let second = try await connection.captureStill(from: .sub)
+        return (connection.deviceInfo, battery, first, second)
+      }
+      try await served
+      #expect(info.type == "wifi_solo_ipc")
+      #expect(info.streams.map(\.name) == ["mainStream", "subStream"])
+      #expect(battery.percentage == 100)
+      #expect(first.bytes == camera.image)
+      #expect(second.bytes == camera.image)
+    }
+  }
+
+  @Test func readsBatteryAndDeviceInfoInOneCallEach() async throws {
+    let camera = FakeCamera()
+    try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
+      let client = Self.client(for: socket, password: camera.password)
+      async let served: Void = Self.serve(camera, on: socket)
+      let battery = try await client.batteryStatus()
+      try await served
+      #expect(battery.chargeStatus == .chargeComplete)
+    }
+    try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
+      let client = Self.client(for: socket, password: camera.password)
+      async let served: Void = Self.serve(camera, on: socket)
+      let info = try await client.deviceInfo()
+      try await served
+      #expect(info.resolution == Resolution(width: 3840, height: 2160))
+    }
+  }
+
   @Test func reportsARejectedLoginAndStillDisconnects() async throws {
     let camera = FakeCamera()
     try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
