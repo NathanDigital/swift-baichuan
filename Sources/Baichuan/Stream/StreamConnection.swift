@@ -89,7 +89,7 @@ final class StreamConnection: Sendable {
       }
       for message in parser.append(bytes) {
         if case .dropped = continuation.yield(message) {
-          continuation.finish(throwing: CameraError.malformedResponse)
+          continuation.finish(throwing: CameraError.bufferOverflow)
           return
         }
       }

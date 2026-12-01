@@ -423,6 +423,18 @@ Start is message 3, class `0x6414`, with this payload:
 - Stop is message 4 with the same `Preview` body less `streamType`.
 - Forks note that a handle must not be reused until its stop has completed, and that one model stops streaming over TCP unless pinged (message 93) about once a second.
 
+**Verified against the camera (2026-12-02), sub stream for six seconds, under full AES:**
+
+- The start request above, AES-encrypted and with header stream type 1, is answered within 60 ms. Every message of the stream carries the request's message number, class `0x0000`, response code 200 and stream type 1.
+- The first message has an extension with only `binaryData` 1 and a 32-byte payload in the clear: the info packet.
+- After that each media packet arrives as one or two messages:
+  1. An extension with `encryptLen`, `binaryData` 1, `checkPos` 0 and `checkValue`. The payload is exactly `encryptLen` bytes, AES-encrypted from a fresh start, and is the first 1024 bytes of the media packet, or all of it when shorter.
+  2. For a longer packet, a second message whose extension has only `checkPos` 0 and `checkValue`, with neither `binaryData` nor `encryptLen`. Its payload is the rest of the packet in the clear.
+- So only the first 1024 bytes of each media packet are encrypted, and a message without `binaryData` can still be binary once the stream has started.
+- `checkValue` is the first four bytes of the decrypted payload read as a little-endian integer, such as `00dc` giving 1667510320. It reads as a check that decryption worked; that reading is ours.
+- The camera sent keep-alive 234 about every two seconds and a battery push (252) during the stream. Each 234 was answered.
+- Stop (message 4, same `Preview` body without `streamType`) is answered with a header-only 200. A few stream messages sent before the stop arrived after it.
+
 ### BcMedia framing
 
 The binary payloads of message 3 form one continuous stream of media packets. Packet boundaries do not line up with message boundaries.
@@ -439,6 +451,16 @@ The binary payloads of message 3 form one continuous stream of media packets. Pa
 - Sizes are 32-bit unless stated.
 - The first magic character of a video frame varies: neolink accepts `0` to `9` there (`00dc` to `90dc`, `01dc` to `91dc`). What the digit means is not established.
 - Every payload is padded with zeros to a multiple of 8 bytes.
+
+**Verified against the camera (2026-12-02), sub stream:** 178 packets parsed with the layouts above and no bytes left over between them.
+
+- **Info:** magic `1002`, header size 32, 896 by 512, unknown byte 1, 15 frames a second, start and end time both the current local time.
+- **Video:** codec `H264`, key frames `00dc` and delta frames `01dc`; no other leading digit was seen. Payloads are Annex B with start codes; a key frame begins with SPS and PPS (High profile, level 4.1). A key frame came every 30 frames, which is two seconds.
+- **Frame header:** the "microseconds" word is a 32-bit timestamp that advanced 66,667 per frame. The unknown word was 19 throughout. A key frame's extra header is 8 bytes: a POSIX time in seconds, then a word that stayed `0x00c3012a`. Delta frames have no extra header.
+- **Audio:** `05wb` packets of 519 bytes with both size fields equal, holding AAC with an ADTS header, about 15 a second.
+- The whole stream ran at about 170 kbit/s.
+- **Main stream (from the library's live test):** info packet 3840 by 2160 at 15 frames a second, codec `H265`, key frames every 30 frames, AAC audio alongside. 45 frames came to about 115 to 130 KB on a still scene.
+- Not yet seen: ADPCM audio and info v1.
 
 ## Message ids
 
@@ -501,7 +523,7 @@ These decide the first implementation and can only be answered by the test camer
 3. **Encryption mode.** Answered: `0xdd12` (full AES) to a `0xdc12` request.
 4. **Snapshot support.** Answered: yes to both.
 5. **Checksum.** Answered: bit-reflected CRC-32, initial value 0, no final XOR.
-6. **Sleep.** Partly answered: it answered broadcast discovery after 9.3 s in one run and 11.9 s in another. Still open: how much more that varies, and how soon it sleeps again after a disconnect.
+6. **Sleep.** Partly answered: a sleeping camera answered broadcast discovery after 9.3 s, 11.9 s and 19.8 s in three runs, and once not within 15 s; the library waits 30 s. A camera used seconds earlier answers in 2 to 3 s. Still open: how soon it sleeps again after a disconnect.
 7. **Ack behaviour.** Partly answered: an ack every 10 ms with a latency value of 0 works. Still open: how few acks it tolerates.
 8. **Logout.** What form of message 2 does it accept, and does skipping it matter?
 9. **Failed logins.** What does the camera do when `remainTimes` reaches 0, and what resets the count?

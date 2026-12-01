@@ -21,6 +21,11 @@ public enum CameraError: Error, Equatable, Sendable {
   /// The camera sent something that could not be understood.
   case malformedResponse
 
+  /// The camera sent messages faster than they were read, and too many were waiting.
+  ///
+  /// A live stream must be read as fast as the camera produces it.
+  case bufferOverflow
+
   /// The image data ended before the size the camera announced.
   case incompleteImage(expectedByteCount: Int, receivedByteCount: Int)
 }

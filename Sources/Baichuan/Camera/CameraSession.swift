@@ -5,6 +5,12 @@ struct CameraSession: Sendable {
   /// The id of the login message.
   static let loginMessageID: UInt32 = 1
 
+  /// The id of the message that starts a live stream and carries it.
+  static let startVideoMessageID: UInt32 = 3
+
+  /// The id of the message that stops a live stream.
+  static let stopVideoMessageID: UInt32 = 4
+
   /// The id of the snapshot message.
   static let snapshotMessageID: UInt32 = 109
 
@@ -116,6 +122,80 @@ struct CameraSession: Sendable {
     return status
   }
 
+  /// Asks the camera to start sending a live stream under message number `number`.
+  ///
+  /// The camera's answer is the stream itself; read it with ``nextMediaBytes(cipher:number:)``.
+  func startVideo(from stream: VideoStream, cipher: BCCipher, number: UInt16) async throws {
+    let request = """
+      <?xml version="1.0" encoding="UTF-8" ?>
+      <body>
+      <Preview version="1.1">
+      <channelId>0</channelId>
+      <handle>\(Self.handle(for: stream))</handle>
+      <streamType>\(stream == .main ? "mainStream" : "subStream")</streamType>
+      </Preview>
+      </body>
+
+      """
+    try await send(
+      BCMessage(
+        id: Self.startVideoMessageID,
+        streamType: stream == .main ? 0 : 1,
+        number: number,
+        payload: try cipher.encrypt(Array(request.utf8))
+      )
+    )
+  }
+
+  /// Waits for the next message of the live stream numbered `number` and returns the media bytes
+  /// it carries, decrypted.
+  func nextMediaBytes(cipher: BCCipher, number: UInt16) async throws -> [UInt8] {
+    let message = try await nextMessage(withID: Self.startVideoMessageID, number: number)
+    guard message.responseCode == 200 else {
+      throw CameraError.requestFailed(messageID: message.id, responseCode: message.responseCode)
+    }
+    var bytes = message.payload
+    // The camera encrypts only the start of each media packet and says how much in the extension.
+    if case .aes(_, encryptsBinary: true) = cipher, !message.extensionBytes.isEmpty {
+      let description = try Self.xml(
+        cipher.decrypt(message.extensionBytes, offset: message.channelID))
+      if let encryptedByteCount = description.child(named: "encryptLen").flatMap({ Int($0.text) }) {
+        guard encryptedByteCount >= 0, encryptedByteCount <= bytes.count else {
+          throw CameraError.malformedResponse
+        }
+        let decrypted = try cipher.decrypt(Array(bytes[..<encryptedByteCount]))
+        bytes.replaceSubrange(..<encryptedByteCount, with: decrypted)
+      }
+    }
+    return bytes
+  }
+
+  /// Asks the camera to stop the live stream and waits for it to agree.
+  func stopVideo(from stream: VideoStream, cipher: BCCipher, number: UInt16) async throws {
+    let request = """
+      <?xml version="1.0" encoding="UTF-8" ?>
+      <body>
+      <Preview version="1.1">
+      <channelId>0</channelId>
+      <handle>\(Self.handle(for: stream))</handle>
+      </Preview>
+      </body>
+
+      """
+    try await send(
+      BCMessage(
+        id: Self.stopVideoMessageID,
+        streamType: stream == .main ? 0 : 1,
+        number: number,
+        payload: try cipher.encrypt(Array(request.utf8))
+      )
+    )
+    let reply = try await nextMessage(withID: Self.stopVideoMessageID)
+    guard reply.responseCode == 200 else {
+      throw CameraError.requestFailed(messageID: reply.id, responseCode: reply.responseCode)
+    }
+  }
+
   /// Asks the camera for a still image and collects it.
   func captureStill(from stream: VideoStream, cipher: BCCipher, number: UInt16) async throws
     -> StillImage
@@ -203,10 +283,11 @@ struct CameraSession: Sendable {
     return StillImage(bytes: bytes, fileName: fileName)
   }
 
-  /// Returns the next message with `id`, answering keep-alives and skipping everything else.
-  private func nextMessage(withID id: UInt32) async throws -> BCMessage {
+  /// Returns the next message with `id`, and with `number` when one is given, answering
+  /// keep-alives and skipping everything else.
+  private func nextMessage(withID id: UInt32, number: UInt16? = nil) async throws -> BCMessage {
     for try await message in messages {
-      if message.id == id { return message }
+      if message.id == id, number == nil || message.number == number { return message }
       if message.id == Self.keepAliveMessageID {
         try await send(
           BCMessage(
@@ -220,6 +301,11 @@ struct CameraSession: Sendable {
       }
     }
     throw CameraError.connectionClosed
+  }
+
+  /// The handle the camera expects for each stream.
+  private static func handle(for stream: VideoStream) -> Int {
+    stream == .main ? 0 : 256
   }
 
   /// The extension that names channel 0, which requests about the camera itself carry.

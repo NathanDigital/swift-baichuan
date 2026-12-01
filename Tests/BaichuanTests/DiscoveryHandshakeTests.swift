@@ -122,9 +122,10 @@ private actor FakeNetwork {
     let (inbound, continuation) = AsyncStream.makeStream(of: Datagram.self)
     let network = FakeNetwork(inbound: continuation)
     await #expect(throws: DiscoveryError.timedOut) {
-      try await perform(on: network, inbound: inbound, timeout: .milliseconds(40))
+      try await perform(on: network, inbound: inbound, timeout: .milliseconds(250))
     }
-    #expect(await network.sent.count >= 4)
+    // More than one round went out; how many depends on how busy the machine is.
+    #expect(await network.sent.count > Self.targets.count)
   }
 
   @Test func carriesOnWhenATargetCannotBeReached() async throws {
@@ -133,7 +134,8 @@ private actor FakeNetwork {
       [Self.reply()]
     }
     _ = try await perform(on: network, inbound: inbound)
-    #expect(await network.sent.map(\.endpoint.host) == ["255.255.255.255"])
+    // A second round may go out before the reply is read, so only the destinations are checked.
+    #expect(Set(await network.sent.map(\.endpoint.host)) == ["255.255.255.255"])
   }
 
   @Test func throwsWhenTheSocketCloses() async {

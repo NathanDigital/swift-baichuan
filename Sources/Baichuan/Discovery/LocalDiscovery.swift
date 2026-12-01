@@ -19,7 +19,9 @@ public struct LocalDiscovery: Sendable {
     public var resendInterval: Duration = .milliseconds(500)
 
     /// How long to wait for the camera before giving up.
-    public var timeout: Duration = .seconds(15)
+    ///
+    /// A sleeping battery camera has been seen to take 20 seconds to answer.
+    public var timeout: Duration = .seconds(30)
 
     /// Creates the default settings.
     public init() {}

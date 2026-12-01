@@ -59,7 +59,53 @@ struct LiveCameraTests {
       "sub-stream still \(image.bytes.count) bytes")
   }
 
-  /// Fetches a still; set `BAICHUAN_LIVE_OUTPUT` to a file path to keep the image.
+  /// Streams for a few seconds; set `BAICHUAN_LIVE_OUTPUT` to a directory to keep the video.
+  @Test(arguments: [VideoStream.sub, .main])
+  func streamsVideo(stream: VideoStream) async throws {
+    let camera = Camera(
+      uid: try LiveCamera.value(for: "BAICHUAN_UID"),
+      username: try LiveCamera.value(for: "BAICHUAN_USERNAME"),
+      password: try LiveCamera.value(for: "BAICHUAN_PASSWORD")
+    )
+    let packets = try await camera.withVideoStream(from: stream) { packets in
+      var collected: [MediaPacket] = []
+      var frameCount = 0
+      for try await packet in packets {
+        collected.append(packet)
+        if case .video = packet { frameCount += 1 }
+        if frameCount == 45 { break }
+      }
+      return collected
+    }
+    let frames = packets.compactMap { packet in
+      if case .video(let frame) = packet { frame } else { nil }
+    }
+    let audioCount = packets.count { if case .audio = $0 { true } else { false } }
+    guard case .info(let info)? = packets.first else {
+      Issue.record("the stream did not start with an info packet")
+      return
+    }
+    let first = try #require(frames.first)
+    #expect(info.resolution.width > 0)
+    #expect(first.isKeyFrame)
+    #expect(first.captureTime != nil)
+    #expect(first.data.starts(with: [0, 0, 0, 1]))
+    #expect(frames.count == 45)
+    #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.timestamp < $1.timestamp })
+    let span = try #require(frames.last).timestamp - first.timestamp
+    print(
+      "live \(stream): \(info.resolution.width)x\(info.resolution.height) at \(info.frameRate) fps,",
+      "\(first.codec), \(frames.count) frames over \(span),",
+      "key frames \(frames.count { $0.isKeyFrame }), audio packets \(audioCount),",
+      "\(frames.reduce(0) { $0 + $1.data.count }) video bytes")
+    if let directory = ProcessInfo.processInfo.environment["BAICHUAN_LIVE_OUTPUT"] {
+      let name = "live-\(stream).\(first.codec == .h264 ? "h264" : "h265")"
+      try Data(frames.flatMap(\.data)).write(
+        to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+    }
+  }
+
+  /// Fetches a still; set `BAICHUAN_LIVE_OUTPUT` to a directory to keep the image.
   @Test func capturesAStill() async throws {
     let camera = Camera(
       uid: try LiveCamera.value(for: "BAICHUAN_UID"),
@@ -71,8 +117,9 @@ struct LiveCameraTests {
     #expect(image.bytes.starts(with: [0xff, 0xd8]))
     #expect(image.bytes.suffix(2) == [0xff, 0xd9])
     #expect(image.fileName.hasSuffix(".jpg"))
-    if let path = ProcessInfo.processInfo.environment["BAICHUAN_LIVE_OUTPUT"] {
-      try Data(image.bytes).write(to: URL(fileURLWithPath: path))
+    if let directory = ProcessInfo.processInfo.environment["BAICHUAN_LIVE_OUTPUT"] {
+      try Data(image.bytes).write(
+        to: URL(fileURLWithPath: directory).appendingPathComponent("live-still.jpg"))
     }
   }
 }

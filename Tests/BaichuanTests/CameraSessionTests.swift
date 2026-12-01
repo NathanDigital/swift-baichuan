@@ -247,6 +247,93 @@ private actor FakeLink {
     }
   }
 
+  @Test(arguments: [(VideoStream.main, "mainStream", "0", UInt8(0)), (.sub, "subStream", "256", 1)])
+  func asksForALiveStream(stream: VideoStream, name: String, handle: String, streamType: UInt8)
+    async throws
+  {
+    let (session, link) = makeSession(FakeCamera())
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    try await session.startVideo(from: stream, cipher: cipher, number: 7)
+    let request = try #require(await link.sent.last)
+    #expect(request.id == 3)
+    #expect(request.number == 7)
+    #expect(request.streamType == streamType)
+    #expect(request.extensionBytes.isEmpty)
+    let body = String(decoding: try cipher.decrypt(request.payload), as: UTF8.self)
+    let preview = try #require(XMLNode(parsing: body)?.child(named: "Preview"))
+    #expect(preview.child(named: "channelId")?.text == "0")
+    #expect(preview.child(named: "handle")?.text == handle)
+    #expect(preview.child(named: "streamType")?.text == name)
+  }
+
+  @Test func decryptsOnlyTheStartOfEachMediaPacket() async throws {
+    let camera = FakeCamera()
+    let (session, _) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    try await session.startVideo(from: .sub, cipher: cipher, number: 7)
+    // Info, then key frame in two messages, audio in one, delta frame in one.
+    var parser = BcMediaParser()
+    var packets: [MediaPacket] = []
+    var messageLengths: [Int] = []
+    while packets.count < MediaFixtures.packets.count {
+      let bytes = try await session.nextMediaBytes(cipher: cipher, number: 7)
+      messageLengths.append(bytes.count)
+      packets += parser.append(bytes)
+    }
+    #expect(packets == MediaFixtures.packets)
+    #expect(messageLengths == [32, 1024, MediaFixtures.keyFrame.count - 1024, 528, 384])
+  }
+
+  @Test func skipsMessagesOfAnEarlierStream() async throws {
+    let (session, _) = makeSession(FakeCamera())
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    try await session.startVideo(from: .sub, cipher: cipher, number: 7)
+    try await session.startVideo(from: .sub, cipher: cipher, number: 9)
+    // The first stream's five messages are still waiting; the second stream's reader passes them by.
+    #expect(try await session.nextMediaBytes(cipher: cipher, number: 9) == MediaFixtures.info)
+  }
+
+  @Test func stopsALiveStreamPastWhatIsStillArriving() async throws {
+    let (session, link) = makeSession(FakeCamera())
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    try await session.startVideo(from: .sub, cipher: cipher, number: 7)
+    try await session.stopVideo(from: .sub, cipher: cipher, number: 8)
+    let request = try #require(await link.sent.last { $0.id == CameraSession.stopVideoMessageID })
+    #expect(request.number == 8)
+    #expect(request.streamType == 1)
+    let body = String(decoding: try cipher.decrypt(request.payload), as: UTF8.self)
+    let preview = try #require(XMLNode(parsing: body)?.child(named: "Preview"))
+    #expect(preview.child(named: "handle")?.text == "256")
+    #expect(preview.child(named: "streamType") == nil)
+    // The connection is still usable afterwards.
+    #expect(try await session.batteryStatus(cipher: cipher, number: 9).percentage == 100)
+  }
+
+  @Test func reportsARefusedLiveStream() async throws {
+    var camera = FakeCamera()
+    camera.videoFailureCode = 400
+    let (session, _) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    try await session.startVideo(from: .main, cipher: cipher, number: 7)
+    await #expect(throws: CameraError.requestFailed(messageID: 3, responseCode: 400)) {
+      try await session.nextMediaBytes(cipher: cipher, number: 7)
+    }
+  }
+
+  @Test func rejectsAnEncryptedLengthBeyondThePayload() async throws {
+    let (messages, continuation) = AsyncThrowingStream.makeStream(of: BCMessage.self)
+    let session = CameraSession(messages: messages) { _ in }
+    let cipher = BCCipher.aes(key: Array("70D5996F158CCC67".utf8), encryptsBinary: true)
+    let description = "<Extension><encryptLen>9</encryptLen><binaryData>1</binaryData></Extension>"
+    continuation.yield(
+      BCMessage(
+        id: 3, number: 7, responseCode: 200, messageClass: 0,
+        extensionBytes: try cipher.encrypt(Array(description.utf8)), payload: [1, 2, 3]))
+    await #expect(throws: CameraError.malformedResponse) {
+      try await session.nextMediaBytes(cipher: cipher, number: 7)
+    }
+  }
+
   @Test func reportsAClosedConnection() async {
     let (session, _) = makeSession(FakeCamera(), closesAfter: 1)
     await #expect(throws: CameraError.connectionClosed) {

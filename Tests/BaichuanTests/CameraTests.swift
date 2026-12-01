@@ -105,6 +105,69 @@ import Testing
     }
   }
 
+  @Test func streamsVideoOverUDPThenStopsAndDisconnects() async throws {
+    let camera = FakeCamera()
+    try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
+      async let served: Void = Self.serve(camera, on: socket)
+      let (packets, battery) = try await Self.client(for: socket, password: camera.password)
+        .withConnection { connection in
+          let packets = try await connection.withVideoStream(from: .sub) { stream in
+            var packets: [MediaPacket] = []
+            for try await packet in stream {
+              packets.append(packet)
+              if packets.count == MediaFixtures.packets.count { break }
+            }
+            return packets
+          }
+          // The connection is usable again once the stream has stopped.
+          return (packets, try await connection.batteryStatus())
+        }
+      try await served
+      #expect(packets == MediaFixtures.packets)
+      #expect(battery.percentage == 100)
+    }
+  }
+
+  @Test func disconnectsWhenAStreamIsCancelled() async throws {
+    let camera = FakeCamera()
+    try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
+      async let served: Void = Self.serve(camera, on: socket)
+      let client = Self.client(for: socket, password: camera.password)
+      let (progress, report) = AsyncStream.makeStream(of: Int.self)
+      let viewer = Task {
+        try await client.withVideoStream(from: .sub) { stream in
+          var count = 0
+          // Reads past what the fake camera sends, as a viewer of an endless stream would.
+          for try await _ in stream {
+            count += 1
+            report.yield(count)
+          }
+        }
+      }
+      for await count in progress where count == MediaFixtures.packets.count { break }
+      viewer.cancel()
+      // `serve` returns only when the client's disconnect arrives, which must happen despite the
+      // cancellation.
+      try await served
+      #expect(await viewer.result.isFailure)
+    }
+  }
+
+  @Test func timesOutWhenAStreamStalls() async throws {
+    let camera = FakeCamera()
+    try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
+      async let served: Void = Self.serve(camera, on: socket)
+      var client = Self.client(for: socket, password: camera.password)
+      client.operationTimeout = .milliseconds(300)
+      await #expect(throws: CameraError.timedOut) {
+        try await client.withVideoStream(from: .sub) { stream in
+          for try await _ in stream {}
+        }
+      }
+      try await served
+    }
+  }
+
   @Test func reportsARejectedLoginAndStillDisconnects() async throws {
     let camera = FakeCamera()
     try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
@@ -142,5 +205,12 @@ import Testing
       }
       try await served
     }
+  }
+}
+
+extension Result {
+  /// Whether the result is a failure.
+  fileprivate var isFailure: Bool {
+    if case .failure = self { true } else { false }
   }
 }

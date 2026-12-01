@@ -58,7 +58,8 @@ public struct Camera: Sendable {
       } catch {
         result = .failure(error)
       }
-      await LocalDiscovery.disconnect(from: discovered, over: socket)
+      // Tell the camera even when this task was cancelled, or it would stay awake and keep sending.
+      await Task { await LocalDiscovery.disconnect(from: discovered, over: socket) }.value
       return try result.get()
     }
   }
@@ -70,6 +71,20 @@ public struct Camera: Sendable {
   /// - Throws: As ``withConnection(_:)`` and ``Connection/captureStill(from:)`` do.
   public func captureStill(from stream: VideoStream = .main) async throws -> StillImage {
     try await withConnection { try await $0.captureStill(from: stream) }
+  }
+
+  /// Wakes the camera, logs in, runs `body` with a live stream, then stops it and disconnects.
+  ///
+  /// - Parameters:
+  ///   - stream: Which of the camera's streams to send.
+  ///   - body: What to do with the stream; see ``Connection/withVideoStream(from:_:)``.
+  /// - Returns: What `body` returns.
+  /// - Throws: As ``withConnection(_:)`` and ``Connection/withVideoStream(from:_:)`` do.
+  public func withVideoStream<Result: Sendable>(
+    from stream: VideoStream = .main,
+    _ body: (MediaPacketSequence) async throws -> Result
+  ) async throws -> Result {
+    try await withConnection { try await $0.withVideoStream(from: stream, body) }
   }
 
   /// Wakes the camera, logs in, reads the state of its battery and disconnects.
@@ -132,6 +147,44 @@ extension Camera {
       }
     }
 
+    /// Starts a live stream, runs `body` with it, then stops it.
+    ///
+    /// The stream runs for as long as `body` does: return from `body`, or cancel the task, to end
+    /// it. It keeps a battery camera awake, so end it when nobody is watching.
+    ///
+    /// - Parameters:
+    ///   - stream: Which of the camera's streams to send.
+    ///   - body: What to do with the stream. Read it promptly: the camera does not wait for a
+    ///     slow reader, and falling too far behind fails with ``CameraError/bufferOverflow``.
+    /// - Returns: What `body` returns.
+    /// - Throws: ``CameraError`` when the camera refuses or the connection fails, or what `body`
+    ///   throws.
+    public func withVideoStream<Result: Sendable>(
+      from stream: VideoStream = .main,
+      _ body: (MediaPacketSequence) async throws -> Result
+    ) async throws -> Result {
+      let (session, cipher, timeout) = (self.session, self.cipher, self.timeout)
+      let number = nextNumber()
+      let stopNumber = nextNumber()
+      try await session.startVideo(from: stream, cipher: cipher, number: number)
+      let result: Swift.Result<Result, any Error>
+      do {
+        let packets = MediaPacketSequence(
+          session: session, cipher: cipher, number: number, timeout: timeout)
+        result = .success(try await body(packets))
+      } catch {
+        result = .failure(error)
+      }
+      // Stop the stream even when this task was cancelled; a failure to stop is not reported,
+      // because disconnecting ends the stream too.
+      await Task {
+        try? await withTimeout(timeout) {
+          try await session.stopVideo(from: stream, cipher: cipher, number: stopNumber)
+        }
+      }.value
+      return try result.get()
+    }
+
     private func nextNumber() -> UInt16 {
       lastNumber &+= 1
       return lastNumber
@@ -177,5 +230,61 @@ func withTimeout<Result: Sendable>(
     }
     guard let result = try await group.next() else { throw CameraError.timedOut }
     return result
+  }
+}
+
+/// The packets of a live stream, in the order the camera sends them.
+///
+/// It is valid inside the closure it was passed to, and can be iterated once.
+public struct MediaPacketSequence: AsyncSequence {
+  private let session: CameraSession
+  private let cipher: BCCipher
+  private let number: UInt16
+  private let timeout: Duration
+
+  init(session: CameraSession, cipher: BCCipher, number: UInt16, timeout: Duration) {
+    self.session = session
+    self.cipher = cipher
+    self.number = number
+    self.timeout = timeout
+  }
+
+  /// Creates the iterator that reads the stream.
+  public func makeAsyncIterator() -> AsyncIterator {
+    AsyncIterator(session: session, cipher: cipher, number: number, timeout: timeout)
+  }
+
+  /// Reads a live stream packet by packet.
+  public struct AsyncIterator: AsyncIteratorProtocol {
+    private let session: CameraSession
+    private let cipher: BCCipher
+    private let number: UInt16
+    private let timeout: Duration
+    private var parser = BcMediaParser()
+    private var pending: ArraySlice<MediaPacket> = []
+
+    fileprivate init(session: CameraSession, cipher: BCCipher, number: UInt16, timeout: Duration) {
+      self.session = session
+      self.cipher = cipher
+      self.number = number
+      self.timeout = timeout
+    }
+
+    /// Returns the next packet of the stream.
+    ///
+    /// A live stream has no end, so this never returns `nil`; it returns a packet or throws.
+    ///
+    /// - Throws: ``CameraError`` when the camera refuses the stream, the connection fails, or
+    ///   nothing arrives within the camera's ``Camera/operationTimeout``.
+    public mutating func next() async throws -> MediaPacket? {
+      while pending.isEmpty {
+        let (session, cipher, number) = (self.session, self.cipher, self.number)
+        let bytes = try await withTimeout(timeout) {
+          try await session.nextMediaBytes(cipher: cipher, number: number)
+        }
+        pending = parser.append(bytes)[...]
+      }
+      return pending.removeFirst()
+    }
   }
 }

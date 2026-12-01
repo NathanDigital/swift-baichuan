@@ -95,6 +95,10 @@ struct FakeCamera: Sendable {
     """
   /// The response code for a battery request, when it is not a success.
   var batteryFailureCode: UInt16?
+  /// The media packets a live stream carries before it falls silent.
+  var mediaPackets = MediaFixtures.stream
+  /// The response code for a request to start a live stream, when it is not a success.
+  var videoFailureCode: UInt16?
   /// Whether the image data is sent ahead of the reply that announces it.
   var sendsImageBeforeReply = false
 
@@ -112,6 +116,15 @@ struct FakeCamera: Sendable {
       extensionBytes: try cipher.encrypt(Array(extensionXML.utf8)),
       payload: binary.isEmpty ? try cipher.encrypt(Array(xml.utf8)) : binary
     )
+  }
+
+  private func videoMessage(
+    for request: BCMessage, code: UInt16 = 200, extensionXML: String, payload: [UInt8]
+  ) throws -> BCMessage {
+    BCMessage(
+      id: request.id, streamType: request.streamType, number: request.number, responseCode: code,
+      messageClass: 0, extensionBytes: try cipher.encrypt(Array(extensionXML.utf8)),
+      payload: payload)
   }
 
   /// Returns what the camera sends in answer to `message`.
@@ -167,6 +180,59 @@ struct FakeCamera: Sendable {
           id: 252, number: 0, responseCode: 200, messageClass: 0,
           payload: try cipher.encrypt(Array(battery.utf8))),
       ]
+
+    case (CameraSession.startVideoMessageID, _):
+      let text = String(decoding: try cipher.decrypt(message.payload), as: UTF8.self)
+      guard XMLNode(parsing: text)?.child(named: "Preview") != nil else {
+        throw UnexpectedMessage()
+      }
+      if let videoFailureCode {
+        return [
+          try videoMessage(for: message, code: videoFailureCode, extensionXML: "", payload: [])
+        ]
+      }
+      // As the test camera does: the first packet in the clear, then for each packet its first
+      // 1024 bytes encrypted and the rest, if any, in a second message in the clear.
+      var messages: [BCMessage] = []
+      for (index, packet) in mediaPackets.enumerated() {
+        guard index > 0 else {
+          let description =
+            "\(declaration)\n<Extension version=\"1.1\">\n<binaryData>1</binaryData>\n</Extension>\n"
+          messages.append(
+            try videoMessage(for: message, extensionXML: description, payload: packet))
+          continue
+        }
+        let head = Array(packet.prefix(1024))
+        let description = """
+          \(declaration)
+          <Extension version="1.1">
+          <encryptLen>\(head.count)</encryptLen>
+          <binaryData>1</binaryData>
+          <checkPos>0</checkPos>
+          <checkValue>\(head.littleEndianUInt32(at: 0) ?? 0)</checkValue>
+          </Extension>
+
+          """
+        messages.append(
+          try videoMessage(
+            for: message, extensionXML: description, payload: try cipher.encrypt(head)))
+        let rest = Array(packet.dropFirst(1024))
+        if !rest.isEmpty {
+          let description = """
+            \(declaration)
+            <Extension version="1.1">
+            <checkPos>0</checkPos>
+            <checkValue>\(rest.littleEndianUInt32(at: 0) ?? 0)</checkValue>
+            </Extension>
+
+            """
+          messages.append(try videoMessage(for: message, extensionXML: description, payload: rest))
+        }
+      }
+      return messages
+
+    case (CameraSession.stopVideoMessageID, _):
+      return [try videoMessage(for: message, extensionXML: "", payload: [])]
 
     case (CameraSession.batteryMessageID, _):
       let text = String(decoding: try cipher.decrypt(message.extensionBytes), as: UTF8.self)
