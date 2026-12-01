@@ -97,6 +97,12 @@ struct XMLNode: Equatable, Sendable {
     children.first { $0.name == name }
   }
 
+  /// The element as XML, one tag to a line as the camera writes it; attributes are not kept.
+  var serialized: String {
+    guard !children.isEmpty else { return "<\(name)>\(Self.escape(text))</\(name)>\n" }
+    return "<\(name)>\n" + children.map(\.serialized).joined() + "</\(name)>\n"
+  }
+
   /// Returns `text` with the characters that XML reserves replaced by entities.
   static func escape(_ text: String) -> String {
     text.replacing("&", with: "&amp;").replacing("<", with: "&lt;").replacing(">", with: "&gt;")

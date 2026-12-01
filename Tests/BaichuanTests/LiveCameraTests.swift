@@ -59,6 +59,45 @@ struct LiveCameraTests {
       "sub-stream still \(image.bytes.count) bytes")
   }
 
+  /// Switches the floodlight on and off, and the infrared lights off and back to how they were.
+  @Test func readsAndSwitchesTheLights() async throws {
+    let camera = Camera(
+      uid: try LiveCamera.value(for: "BAICHUAN_UID"),
+      username: try LiveCamera.value(for: "BAICHUAN_USERNAME"),
+      password: try LiveCamera.value(for: "BAICHUAN_PASSWORD")
+    )
+    try await camera.withConnection { connection in
+      let original = try await connection.ledState()
+      let changed: LEDState.InfraredMode = original.infraredMode == .off ? .auto : .off
+      let result: Result<LEDState, any Error>
+      do {
+        try await connection.setInfraredMode(changed)
+        result = .success(try await connection.ledState())
+      } catch {
+        result = .failure(error)
+      }
+      // Put the camera's setting back whatever happened.
+      try await connection.setInfraredMode(original.infraredMode)
+      let restored = try await connection.ledState()
+      #expect(try result.get().infraredMode == changed)
+      #expect(try result.get().infraredBrightness == original.infraredBrightness)
+      #expect(try result.get().isStatusLightOn == original.isStatusLightOn)
+      #expect(restored == original)
+
+      let wasOn = try await connection.isFloodlightOn()
+      try await connection.setFloodlight(on: true)
+      let isOn = try await connection.isFloodlightOn()
+      try await connection.setFloodlight(on: false)
+      let isOff = try await connection.isFloodlightOn() == false
+      #expect(isOn)
+      #expect(isOff)
+      print(
+        "live lights: infrared \(original.infraredMode.rawValue) brightness \(original.infraredBrightness ?? -1),",
+        "status light \(original.isStatusLightOn ? "on" : "off"), floodlight was \(wasOn ? "on" : "off")"
+      )
+    }
+  }
+
   /// Streams for a few seconds; set `BAICHUAN_LIVE_OUTPUT` to a directory to keep the video.
   @Test(arguments: [VideoStream.sub, .main])
   func streamsVideo(stream: VideoStream) async throws {

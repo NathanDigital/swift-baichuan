@@ -1,3 +1,4 @@
+import Synchronization
 import Testing
 
 @testable import Baichuan
@@ -332,6 +333,102 @@ private actor FakeLink {
     await #expect(throws: CameraError.malformedResponse) {
       try await session.nextMediaBytes(cipher: cipher, number: 7)
     }
+  }
+
+  @Test func readsTheInfraredAndStatusLights() async throws {
+    let (session, link) = makeSession(FakeCamera())
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    let state = try await session.ledState(cipher: cipher, number: 3)
+    #expect(state == LEDState(infraredMode: .auto, infraredBrightness: 100, isStatusLightOn: true))
+    let request = try #require(await link.sent.first { $0.id == CameraSession.ledStateMessageID })
+    #expect(request.number == 3)
+    #expect(request.payload.isEmpty)
+    #expect(!request.extensionBytes.isEmpty)
+  }
+
+  @Test(arguments: [
+    LEDState.InfraredMode.off, .on, .auto, LEDState.InfraredMode(rawValue: "other"),
+  ])
+  func setsTheInfraredModeAndKeepsTheOtherSettings(mode: LEDState.InfraredMode) async throws {
+    let camera = FakeCamera()
+    let (session, link) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    try await session.setInfraredMode(mode, cipher: cipher, number: 3)
+    let stored = camera.lights.ledState.withLock { $0 }
+    #expect(
+      stored.children == [
+        XMLNode(name: "channelId", text: "0"),
+        XMLNode(name: "ledVersion", text: "2"),
+        XMLNode(name: "IRLedBrightness", text: "100"),
+        XMLNode(name: "state", text: mode.rawValue),
+        XMLNode(name: "lightState", text: "open"),
+      ])
+    #expect(try await session.ledState(cipher: cipher, number: 5).infraredMode == mode)
+    let numbers = await link.sent.filter { [208, 209].contains($0.id) }.map(\.number)
+    #expect(numbers == [3, 4, 5])
+  }
+
+  @Test func reportsARefusedLightRequest() async throws {
+    var camera = FakeCamera()
+    camera.ledFailureCode = 405
+    let (session, _) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    await #expect(throws: CameraError.requestFailed(messageID: 208, responseCode: 405)) {
+      try await session.ledState(cipher: cipher, number: 3)
+    }
+    await #expect(throws: CameraError.requestFailed(messageID: 208, responseCode: 405)) {
+      try await session.setInfraredMode(.off, cipher: cipher, number: 4)
+    }
+  }
+
+  @Test func readsTheFloodlightFromTheStatusTheCameraPushes() async throws {
+    let camera = FakeCamera()
+    camera.lights.floodlightIsOn.withLock { $0 = true }
+    let (session, link) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    let sentBefore = await link.sent.count
+    #expect(try await session.isFloodlightOn(cipher: cipher))
+    // Asking again needs no new status, and neither time is anything asked of the camera
+    // beyond answering its keep-alive.
+    #expect(try await session.isFloodlightOn(cipher: cipher))
+    #expect(
+      await link.sent.dropFirst(sentBefore).allSatisfy { $0.id == CameraSession.keepAliveMessageID }
+    )
+  }
+
+  @Test func remembersAFloodlightStatusThatPassedDuringAnotherRequest() async throws {
+    let (session, _) = makeSession(FakeCamera())
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    // The battery request reads past the statuses pushed after login.
+    _ = try await session.batteryStatus(cipher: cipher, number: 2)
+    #expect(try await session.isFloodlightOn(cipher: cipher) == false)
+  }
+
+  @Test func switchesTheFloodlightAndWaitsForTheCameraToReportIt() async throws {
+    let camera = FakeCamera()
+    let (session, link) = makeSession(camera)
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    try await session.setFloodlight(on: true, cipher: cipher, number: 3)
+    #expect(camera.lights.floodlightIsOn.withLock { $0 })
+    #expect(try await session.isFloodlightOn(cipher: cipher))
+
+    let request = try #require(await link.sent.first { $0.id == CameraSession.floodlightMessageID })
+    #expect(request.number == 3)
+    let body = String(decoding: try cipher.decrypt(request.payload), as: UTF8.self)
+    let manual = try #require(XMLNode(parsing: body)?.child(named: "FloodlightManual"))
+    #expect(manual.child(named: "channelId")?.text == "0")
+    #expect(manual.child(named: "status")?.text == "1")
+
+    try await session.setFloodlight(on: false, cipher: cipher, number: 4)
+    #expect(try await session.isFloodlightOn(cipher: cipher) == false)
+  }
+
+  @Test func switchingTheFloodlightToItsCurrentStateDoesNotWaitForAStatus() async throws {
+    let (session, _) = makeSession(FakeCamera())
+    let cipher = try await session.logIn(username: "admin", password: "example-password").cipher
+    // The camera reports nothing when nothing changes; waiting for a status would never end.
+    try await session.setFloodlight(on: false, cipher: cipher, number: 3)
+    #expect(try await session.isFloodlightOn(cipher: cipher) == false)
   }
 
   @Test func reportsAClosedConnection() async {

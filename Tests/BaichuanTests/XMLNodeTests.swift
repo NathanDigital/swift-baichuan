@@ -42,6 +42,28 @@ import Testing
     #expect(XMLNode(parsing: document) == nil)
   }
 
+  @Test func serializesOneTagToALine() {
+    let node = XMLNode(
+      name: "LedState",
+      children: [
+        XMLNode(name: "state", text: "a<b"),
+        XMLNode(name: "schedule", children: [XMLNode(name: "startHour", text: "18")]),
+        XMLNode(name: "empty"),
+      ])
+    let expected = """
+      <LedState>
+      <state>a&lt;b</state>
+      <schedule>
+      <startHour>18</startHour>
+      </schedule>
+      <empty></empty>
+      </LedState>
+
+      """
+    #expect(node.serialized == expected)
+    #expect(XMLNode(parsing: node.serialized) == node)
+  }
+
   @Test func boundsNesting() {
     func nested(_ depth: Int) -> String {
       String(repeating: "<a>", count: depth) + String(repeating: "</a>", count: depth)

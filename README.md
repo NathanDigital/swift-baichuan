@@ -4,7 +4,8 @@ A Swift library for Baichuan, the protocol that Reolink cameras and the Reolink 
 
 It is at an early stage. So far it can wake a battery-powered camera on the local network, log
 in, and read a still image, live video and audio, the battery state and a few details of the
-device. It has been tested against one camera model, an Argus Eco Ultra.
+device, and read and switch the infrared lights and the floodlight. It has been tested against
+one camera model, an Argus Eco Ultra.
 
 ## Requirements
 
@@ -85,6 +86,28 @@ What you get, and what forwarding it to a browser needs:
   stage stalls.
 - **Battery.** A stream keeps the camera awake. Start it when a viewer arrives and end it when
   the last one leaves.
+
+### Lights
+
+```swift
+try await camera.withConnection { connection in
+  let lights = try await connection.ledState()
+  print("infrared: \(lights.infraredMode.rawValue)")
+  try await connection.setInfraredMode(.off)  // or .on, .auto
+
+  if try await connection.isFloodlightOn() == false {
+    try await connection.setFloodlight(on: true)
+  }
+}
+```
+
+- **Infrared mode is a stored setting.** It stays as set after the connection ends, so put it
+  back if the change was meant to be temporary.
+- **The floodlight is tied to the connection.** The camera was found with it off again after a
+  disconnect, so keep the connection open for as long as the light should stay on.
+- `setFloodlight(on:)` returns once the camera reports the light in the new state, which takes
+  a second or two.
+- On a camera without a floodlight, `isFloodlightOn()` fails with `CameraError.timedOut`.
 
 - The UID is shown in the Reolink app under Device Info. The password is the one set on the camera
   itself, not a Reolink account password.

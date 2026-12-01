@@ -168,6 +168,44 @@ import Testing
     }
   }
 
+  @Test func readsAndSwitchesTheLightsOverUDP() async throws {
+    let camera = FakeCamera()
+    try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
+      async let served: Void = Self.serve(camera, on: socket)
+      let (before, after, wasOn, isOn) = try await Self.client(
+        for: socket, password: camera.password
+      )
+      .withConnection { connection in
+        let before = try await connection.ledState()
+        try await connection.setInfraredMode(.off)
+        let after = try await connection.ledState()
+        let wasOn = try await connection.isFloodlightOn()
+        try await connection.setFloodlight(on: true)
+        return (before, after, wasOn, try await connection.isFloodlightOn())
+      }
+      try await served
+      #expect(before.infraredMode == .auto)
+      #expect(after == LEDState(infraredMode: .off, infraredBrightness: 100, isStatusLightOn: true))
+      #expect(!wasOn)
+      #expect(isOn)
+    }
+  }
+
+  @Test func timesOutAskingACameraWithoutAFloodlight() async throws {
+    var fake = FakeCamera()
+    fake.hasFloodlight = false
+    let camera = fake
+    try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in
+      async let served: Void = Self.serve(camera, on: socket)
+      var client = Self.client(for: socket, password: camera.password)
+      client.operationTimeout = .milliseconds(500)
+      await #expect(throws: CameraError.timedOut) {
+        try await client.withConnection { try await $0.isFloodlightOn() }
+      }
+      try await served
+    }
+  }
+
   @Test func reportsARejectedLoginAndStillDisconnects() async throws {
     let camera = FakeCamera()
     try await UDPSocket.withSocket(boundTo: "127.0.0.1") { socket in

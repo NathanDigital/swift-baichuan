@@ -391,6 +391,50 @@ The camera sends this on UDP connections. Neolink answers with a header-only mes
 
 `BatteryInfo` fields: `channelId`, `chargeStatus` (`charging`, `chargeComplete`, `none`), `adapterStatus` (`solarPanel` seen), `voltage`, `current`, `temperature`, `batteryPercent`, `lowPower`, `batteryVersion`.
 
+### Infrared and status lights (messages 208 and 209)
+
+Verified against the camera (2026-12-02); neolink supplied only the field names.
+
+- **208** with an extension holding `channelId` 0 and no payload is answered with:
+
+```xml
+<body>
+  <LedState version="1.1">
+    <channelId>0</channelId>
+    <ledVersion>2</ledVersion>
+    <IRLedBrightness>100</IRLedBrightness>
+    <state>auto</state>
+    <lightState>open</lightState>
+  </LedState>
+</body>
+```
+
+- `state` is the infrared mode: `auto`, `open` (always on) or `close` (always off). `lightState` is the status light: `open` was seen; `close` is neolink's word for off and is not verified.
+- **209** with the same extension and the whole `LedState` body, changed as wanted, is answered with a header-only 200. A 208 straight after shows the new `state`. All three modes were set and read back.
+- The setting persists on the camera. The library reads the body, changes `state` and writes every field back, so fields it does not know are kept.
+- `IRLedBrightness` is not in neolink; whether it can be written is not tested.
+
+### Floodlight (messages 288, 289 and 291)
+
+Verified against the camera (2026-12-02).
+
+- **291** is sent unasked: `FloodlightStatusList` holding `FloodlightStatus` with `channel` and `status` (0 off, 1 on). After login it arrives twice, usually first with an empty list. It arrives again one to two seconds after the light changes, and not at all when a request changes nothing. Requesting 291 gives response code 405, so the push is the only source of the on/off state.
+- **288** switches the light, with an extension holding `channelId` 0 and this payload; the answer is a header-only 200:
+
+```xml
+<body>
+  <FloodlightManual version="1.1">
+    <channelId>0</channelId>
+    <status>1</status>
+    <duration>180</duration>
+  </FloodlightManual>
+</body>
+```
+
+- `duration` is not understood. With a duration of 4 the light did not report off within 9 s. After the client disconnected with the light on, the next login reported it off, so the light does not outlast the connection by long.
+- **289** with the extension and no payload returns the light's settings as `FloodlightTask`: `channel`, `alarmMode`, `enable`, `preview_auto`, `duration` (180), `brightness_cur` (80), `brightness_max` (100), `brightness_min` (1) and a `schedule` of `startHour`, `startMin`, `endHour`, `endMin`. The library does not use it yet.
+- **438**, which neolink uses to read those settings, gives 405 on this camera. Writing them (290) is not tested.
+
 ### Sleep and wake
 
 Neolink has no explicit wake message. A battery camera stays awake while a client is connected, so neolink saves power by disconnecting when idle and reconnecting on demand. How quickly a sleeping camera answers discovery is not documented.

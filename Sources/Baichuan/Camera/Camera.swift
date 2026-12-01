@@ -147,6 +147,57 @@ extension Camera {
       }
     }
 
+    /// Reads the state of the camera's infrared lights and status light.
+    ///
+    /// - Throws: ``CameraError`` when the request fails or takes longer than the camera's
+    ///   ``Camera/operationTimeout``.
+    public func ledState() async throws -> LEDState {
+      let (session, cipher, number) = (self.session, self.cipher, nextNumber())
+      return try await withTimeout(timeout) {
+        try await session.ledState(cipher: cipher, number: number)
+      }
+    }
+
+    /// Sets when the camera's infrared lights are on.
+    ///
+    /// This changes a setting the camera keeps: it stays as set after the connection ends. The
+    /// camera's other light settings are left as they are.
+    ///
+    /// - Throws: ``CameraError`` when the request fails or takes longer than the camera's
+    ///   ``Camera/operationTimeout``.
+    public func setInfraredMode(_ mode: LEDState.InfraredMode) async throws {
+      let (session, cipher, number) = (self.session, self.cipher, nextNumber())
+      _ = nextNumber()
+      try await withTimeout(timeout) {
+        try await session.setInfraredMode(mode, cipher: cipher, number: number)
+      }
+    }
+
+    /// Returns whether the camera's floodlight is on.
+    ///
+    /// - Throws: ``CameraError`` when the connection fails, or ``CameraError/timedOut`` when the
+    ///   camera reports no floodlight within the camera's ``Camera/operationTimeout``.
+    public func isFloodlightOn() async throws -> Bool {
+      let (session, cipher) = (self.session, self.cipher)
+      return try await withTimeout(timeout) {
+        try await session.isFloodlightOn(cipher: cipher)
+      }
+    }
+
+    /// Switches the camera's floodlight on or off, returning once the camera reports the change.
+    ///
+    /// The light does not outlast the connection by long: the camera was found with it off again
+    /// after a disconnect.
+    ///
+    /// - Throws: ``CameraError`` when the request fails or takes longer than the camera's
+    ///   ``Camera/operationTimeout``.
+    public func setFloodlight(on isOn: Bool) async throws {
+      let (session, cipher, number) = (self.session, self.cipher, nextNumber())
+      try await withTimeout(timeout) {
+        try await session.setFloodlight(on: isOn, cipher: cipher, number: number)
+      }
+    }
+
     /// Starts a live stream, runs `body` with it, then stops it.
     ///
     /// The stream runs for as long as `body` does: return from `body`, or cancel the task, to end

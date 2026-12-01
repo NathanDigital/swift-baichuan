@@ -1,4 +1,24 @@
+import Synchronization
+
 @testable import Baichuan
+
+/// The settings a fake camera keeps between requests.
+final class FakeCameraLights: Sendable {
+  /// Whether the floodlight is on.
+  let floodlightIsOn = Mutex(false)
+
+  /// The `LedState` element the camera reports, as the test camera sent it.
+  let ledState = Mutex(
+    XMLNode(
+      name: "LedState",
+      children: [
+        XMLNode(name: "channelId", text: "0"),
+        XMLNode(name: "ledVersion", text: "2"),
+        XMLNode(name: "IRLedBrightness", text: "100"),
+        XMLNode(name: "state", text: "auto"),
+        XMLNode(name: "lightState", text: "open"),
+      ]))
+}
 
 /// A stand-in for a camera at the BC message level, answering as the test camera was seen to.
 struct FakeCamera: Sendable {
@@ -95,6 +115,12 @@ struct FakeCamera: Sendable {
     """
   /// The response code for a battery request, when it is not a success.
   var batteryFailureCode: UInt16?
+  /// The light settings, shared by every copy of this camera.
+  let lights = FakeCameraLights()
+  /// Whether the camera has a floodlight to report on.
+  var hasFloodlight = true
+  /// The response code for a request about the infrared and status lights, when it is not a success.
+  var ledFailureCode: UInt16?
   /// The media packets a live stream carries before it falls silent.
   var mediaPackets = MediaFixtures.stream
   /// The response code for a request to start a live stream, when it is not a success.
@@ -125,6 +151,30 @@ struct FakeCamera: Sendable {
       id: request.id, streamType: request.streamType, number: request.number, responseCode: code,
       messageClass: 0, extensionBytes: try cipher.encrypt(Array(extensionXML.utf8)),
       payload: payload)
+  }
+
+  /// The floodlight status the camera sends unasked: an empty list, or one naming the light.
+  private func floodlightStatus(named: Bool) throws -> BCMessage {
+    let declaration = #"<?xml version="1.0" encoding="UTF-8" ?>"#
+    let isOn = lights.floodlightIsOn.withLock { $0 }
+    let xml =
+      named
+      ? """
+      \(declaration)
+      <body>
+      <FloodlightStatusList version="1.1">
+      <FloodlightStatus>
+      <channel>0</channel>
+      <status>\(isOn ? 1 : 0)</status>
+      </FloodlightStatus>
+      </FloodlightStatusList>
+      </body>
+
+      """
+      : "\(declaration)\n<body>\n<FloodlightStatusList version=\"1.1\" />\n</body>\n"
+    return BCMessage(
+      id: CameraSession.floodlightStatusMessageID, number: 0, responseCode: 200, messageClass: 0,
+      payload: try cipher.encrypt(Array(xml.utf8)))
   }
 
   /// Returns what the camera sends in answer to `message`.
@@ -179,7 +229,37 @@ struct FakeCamera: Sendable {
         BCMessage(
           id: 252, number: 0, responseCode: 200, messageClass: 0,
           payload: try cipher.encrypt(Array(battery.utf8))),
-      ]
+        try floodlightStatus(named: false),
+      ] + (hasFloodlight ? [try floodlightStatus(named: true)] : [])
+
+    case (CameraSession.ledStateMessageID, _):
+      if let ledFailureCode { return [try reply(to: message, code: ledFailureCode, using: cipher)] }
+      let state = lights.ledState.withLock { $0 }
+      let body = state.children.map(\.serialized).joined()
+      let xml = "\(declaration)\n<body>\n<LedState version=\"1.1\">\n\(body)</LedState>\n</body>\n"
+      return [try reply(to: message, xml: xml, using: cipher)]
+
+    case (CameraSession.setLEDStateMessageID, _):
+      let text = String(decoding: try cipher.decrypt(message.payload), as: UTF8.self)
+      guard text.hasPrefix(declaration), text.contains(#"<LedState version="1.1">"#),
+        let state = XMLNode(parsing: text)?.child(named: "LedState")
+      else { throw UnexpectedMessage() }
+      lights.ledState.withLock { $0 = state }
+      return [try reply(to: message, using: cipher)]
+
+    case (CameraSession.floodlightMessageID, _):
+      let text = String(decoding: try cipher.decrypt(message.payload), as: UTF8.self)
+      guard
+        let manual = XMLNode(parsing: text)?.child(named: "FloodlightManual"),
+        let status = manual.child(named: "status")?.text, manual.child(named: "duration") != nil
+      else { throw UnexpectedMessage() }
+      let changed = lights.floodlightIsOn.withLock { isOn in
+        defer { isOn = status == "1" }
+        return isOn != (status == "1")
+      }
+      // As the test camera does: a status follows only when the light changed.
+      return [try reply(to: message, using: cipher)]
+        + (changed ? [try floodlightStatus(named: true)] : [])
 
     case (CameraSession.startVideoMessageID, _):
       let text = String(decoding: try cipher.decrypt(message.payload), as: UTF8.self)

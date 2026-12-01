@@ -1,7 +1,29 @@
+import Synchronization
+
 /// The BC conversation with a camera: logging in and asking for things.
 ///
 /// It reads messages from a stream and sends them through a closure, so it runs without a network.
 struct CameraSession: Sendable {
+  /// What the camera has sent unasked that a later question needs.
+  private final class Pushes: Sendable {
+    /// The most recent floodlight status messages, oldest first, as they travelled.
+    let floodlight = Mutex<[BCMessage]>([])
+  }
+
+  /// How many floodlight status messages are kept.
+  private static let keptFloodlightMessages = 4
+
+  private let pushes = Pushes()
+
+  /// Creates a session over a stream of arriving messages and a way to send one.
+  init(
+    messages: AsyncThrowingStream<BCMessage, any Error>,
+    send: @escaping @Sendable (BCMessage) async throws -> Void
+  ) {
+    self.messages = messages
+    self.send = send
+  }
+
   /// The id of the login message.
   static let loginMessageID: UInt32 = 1
 
@@ -13,6 +35,18 @@ struct CameraSession: Sendable {
 
   /// The id of the snapshot message.
   static let snapshotMessageID: UInt32 = 109
+
+  /// The id of the request for the state of the infrared and status lights.
+  static let ledStateMessageID: UInt32 = 208
+
+  /// The id of the message that sets the infrared and status lights.
+  static let setLEDStateMessageID: UInt32 = 209
+
+  /// The id of the message that switches the floodlight.
+  static let floodlightMessageID: UInt32 = 288
+
+  /// The id of the floodlight status the camera sends unasked.
+  static let floodlightStatusMessageID: UInt32 = 291
 
   /// The id of the battery request.
   static let batteryMessageID: UInt32 = 253
@@ -120,6 +154,114 @@ struct CameraSession: Sendable {
       throw CameraError.malformedResponse
     }
     return status
+  }
+
+  /// Asks the camera for the state of its infrared and status lights.
+  func ledState(cipher: BCCipher, number: UInt16) async throws -> LEDState {
+    guard let state = LEDState(try await ledStateElement(cipher: cipher, number: number)) else {
+      throw CameraError.malformedResponse
+    }
+    return state
+  }
+
+  /// Sets when the infrared lights are on, leaving the camera's other light settings as they are.
+  ///
+  /// It reads the current settings under `number` and writes them back under `number + 1`.
+  func setInfraredMode(_ mode: LEDState.InfraredMode, cipher: BCCipher, number: UInt16) async throws
+  {
+    var state = try await ledStateElement(cipher: cipher, number: number)
+    guard let index = state.children.firstIndex(where: { $0.name == "state" }) else {
+      throw CameraError.malformedResponse
+    }
+    state.children[index].text = mode.rawValue
+    let body = state.children.map(\.serialized).joined()
+    let request =
+      "\(Self.declaration)\n<body>\n<LedState version=\"1.1\">\n\(body)</LedState>\n</body>\n"
+    try await send(
+      BCMessage(
+        id: Self.setLEDStateMessageID,
+        number: number &+ 1,
+        extensionBytes: try cipher.encrypt(Array(Self.channelExtensionXML.utf8)),
+        payload: try cipher.encrypt(Array(request.utf8))
+      )
+    )
+    let reply = try await nextMessage(withID: Self.setLEDStateMessageID)
+    guard reply.responseCode == 200 else {
+      throw CameraError.requestFailed(messageID: reply.id, responseCode: reply.responseCode)
+    }
+  }
+
+  private func ledStateElement(cipher: BCCipher, number: UInt16) async throws -> XMLNode {
+    try await send(
+      BCMessage(
+        id: Self.ledStateMessageID,
+        number: number,
+        extensionBytes: try cipher.encrypt(Array(Self.channelExtensionXML.utf8))
+      )
+    )
+    let reply = try await nextMessage(withID: Self.ledStateMessageID)
+    guard reply.responseCode == 200 else {
+      throw CameraError.requestFailed(messageID: reply.id, responseCode: reply.responseCode)
+    }
+    let body = try Self.xml(cipher.decrypt(reply.payload, offset: reply.channelID))
+    guard let state = body.child(named: "LedState") else { throw CameraError.malformedResponse }
+    return state
+  }
+
+  /// Returns whether the floodlight is on, from the status the camera sends unasked.
+  ///
+  /// The camera sends the status after login and whenever the light changes; it answers no
+  /// request for it. This waits for the first status when none has arrived yet.
+  func isFloodlightOn(cipher: BCCipher) async throws -> Bool {
+    while true {
+      if let isOn = try latestFloodlightStatus(cipher: cipher) { return isOn }
+      _ = try await nextMessage(withID: Self.floodlightStatusMessageID)
+    }
+  }
+
+  /// Switches the floodlight, returning once the camera reports the light in the new state.
+  func setFloodlight(on isOn: Bool, cipher: BCCipher, number: UInt16) async throws {
+    let wasOn = try await isFloodlightOn(cipher: cipher)
+    let request = """
+      \(Self.declaration)
+      <body>
+      <FloodlightManual version="1.1">
+      <channelId>0</channelId>
+      <status>\(isOn ? 1 : 0)</status>
+      <duration>180</duration>
+      </FloodlightManual>
+      </body>
+
+      """
+    try await send(
+      BCMessage(
+        id: Self.floodlightMessageID,
+        number: number,
+        extensionBytes: try cipher.encrypt(Array(Self.channelExtensionXML.utf8)),
+        payload: try cipher.encrypt(Array(request.utf8))
+      )
+    )
+    let reply = try await nextMessage(withID: Self.floodlightMessageID)
+    guard reply.responseCode == 200 else {
+      throw CameraError.requestFailed(messageID: reply.id, responseCode: reply.responseCode)
+    }
+    // The camera reports a change a second or two later, and reports nothing when nothing changed.
+    guard wasOn != isOn else { return }
+    while try latestFloodlightStatus(cipher: cipher) != isOn {
+      _ = try await nextMessage(withID: Self.floodlightStatusMessageID)
+    }
+  }
+
+  /// Returns the newest floodlight status that names a light, or `nil` when none has arrived.
+  private func latestFloodlightStatus(cipher: BCCipher) throws -> Bool? {
+    for message in pushes.floodlight.withLock({ $0 }).reversed() {
+      let body = try Self.xml(cipher.decrypt(message.payload, offset: message.channelID))
+      let status = body.child(named: "FloodlightStatusList")?.child(named: "FloodlightStatus")
+      if let value = status?.child(named: "status")?.text {
+        return value == "1"
+      }
+    }
+    return nil
   }
 
   /// Asks the camera to start sending a live stream under message number `number`.
@@ -287,6 +429,12 @@ struct CameraSession: Sendable {
   /// keep-alives and skipping everything else.
   private func nextMessage(withID id: UInt32, number: UInt16? = nil) async throws -> BCMessage {
     for try await message in messages {
+      if message.id == Self.floodlightStatusMessageID {
+        pushes.floodlight.withLock { kept in
+          kept.append(message)
+          kept.removeFirst(max(0, kept.count - Self.keptFloodlightMessages))
+        }
+      }
       if message.id == id, number == nil || message.number == number { return message }
       if message.id == Self.keepAliveMessageID {
         try await send(
@@ -302,6 +450,9 @@ struct CameraSession: Sendable {
     }
     throw CameraError.connectionClosed
   }
+
+  /// The declaration every XML document the camera exchanges starts with.
+  private static let declaration = #"<?xml version="1.0" encoding="UTF-8" ?>"#
 
   /// The handle the camera expects for each stream.
   private static func handle(for stream: VideoStream) -> Int {
