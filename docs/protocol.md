@@ -118,6 +118,13 @@ Timing in neolink: a request is resent every 500 ms until answered, and abandone
 - The camera repeated `D2C_C_R` twice more at 500 ms intervals with the same transaction id as the request, then sent a `D2C_HB` about 2.5 s after the first reply, before the client had sent any heartbeat.
 - `C2D_DISC` sent to the reply port drew no answer within 0.5 s.
 
+**Verified against the camera (2026-12-02), from the library's live test (`LiveCameraTests`):**
+
+- A sleeping camera answered a `C2D_C` sent only to the limited broadcast address `255.255.255.255`, on ports 2018 and 2015; the subnet broadcast address is not needed.
+- The client port was one the system chose, outside neolink's 53500 to 53999 range, and the camera answered to it.
+- The handshake took 11.9 s from the first send.
+- On macOS a send to the sleeping camera's own address fails with "host is down" (`EHOSTDOWN`). swift-nio closes a UDP socket on that error, so the library sends only to the broadcast address by default.
+
 ### Other discovery messages
 
 | Element | Direction | Meaning |
@@ -447,9 +454,9 @@ A theme across forks: upstream neolink trusts lengths from the wire and can pani
 These decide the first implementation and can only be answered by the test camera.
 
 1. **UID.** Local discovery needs it. The app shows it under Device Info, and ours is kept in the git-ignored `camera.local.env`. Still open: can it be learned on the LAN from the `C2D_S` broadcast reply?
-2. **Discovery ports.** Partly answered: a sleeping camera cannot be reached by unicast at all and answered once broadcasts were added. Still open: which broadcast address and port it listens on, and whether an awake camera answers unicast.
+2. **Discovery ports.** Partly answered: a sleeping camera cannot be reached by unicast at all, and answers a broadcast to `255.255.255.255`. Still open: which of ports 2018 and 2015 it listens on, and whether an awake camera answers unicast.
 3. **Encryption mode.** Which `0xddXX` does it return to a `0xdc12` request? A `0xdd03` reply, as from the Argus 2 sample, would be new ground.
 4. **Snapshot support.** Does it answer message 109, and does the image data come encrypted under full AES?
 5. **Checksum.** Answered: bit-reflected CRC-32, initial value 0, no final XOR.
-6. **Sleep.** Partly answered: it answered broadcast discovery after 9.3 s in one run. Still open: how much that varies, and how soon it sleeps again after a disconnect.
+6. **Sleep.** Partly answered: it answered broadcast discovery after 9.3 s in one run and 11.9 s in another. Still open: how much more that varies, and how soon it sleeps again after a disconnect.
 7. **Ack behaviour.** What ack rate and latency value does it tolerate?

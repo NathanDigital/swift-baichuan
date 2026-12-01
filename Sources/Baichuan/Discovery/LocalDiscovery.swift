@@ -1,0 +1,106 @@
+/// Performs the BcUDP discovery handshake with a camera on the local network.
+///
+/// The camera is found by its UID, not its address: a sleeping battery camera answers nothing
+/// sent to its own address, so the request is broadcast.
+public struct LocalDiscovery: Sendable {
+  /// The settings of a handshake.
+  public struct Configuration: Sendable {
+    /// The IPv4 addresses the request is sent to; host names are not resolved.
+    ///
+    /// Add a camera's own address only when it is known to be awake and reachable. A send that
+    /// the system rejects, as it does for a sleeping camera's address, can close the socket and
+    /// fail the handshake with ``DiscoveryError/socketClosed``.
+    public var addresses = ["255.255.255.255"]
+
+    /// The UDP ports the request is sent to at each address.
+    public var ports = [2018, 2015]
+
+    /// How long to wait before sending the request again.
+    public var resendInterval: Duration = .milliseconds(500)
+
+    /// How long to wait for the camera before giving up.
+    public var timeout: Duration = .seconds(15)
+
+    /// Creates the default settings.
+    public init() {}
+  }
+
+  /// The settings this handshake uses.
+  public var configuration: Configuration
+
+  /// Creates a handshake with the given settings.
+  public init(configuration: Configuration = Configuration()) {
+    self.configuration = configuration
+  }
+
+  /// Performs the handshake with a camera, then closes the connection again.
+  ///
+  /// - Parameter uid: The camera's UID, as the Reolink app shows it.
+  /// - Returns: What the camera answered and where it answered from.
+  /// - Throws: ``DiscoveryError`` when the camera refuses or does not answer, or an error from
+  ///   the socket.
+  public func performHandshake(withCameraUID uid: String) async throws -> DiscoveredCamera {
+    let configuration = self.configuration
+    let targets = configuration.addresses.flatMap { address in
+      configuration.ports.map { Endpoint(host: address, port: $0) }
+    }
+    return try await UDPSocket.withSocket { socket in
+      let transactionID = UInt32.random(in: 1...255)
+      let request = ConnectRequest(
+        uid: uid,
+        clientPort: socket.localPort,
+        clientID: Int32.random(in: 1...Int32.max)
+      )
+      let camera = try await DiscoveryHandshake.perform(
+        request: request,
+        transactionID: transactionID,
+        targets: targets,
+        resendInterval: configuration.resendInterval,
+        timeout: configuration.timeout,
+        inbound: socket.inbound,
+        send: socket.send
+      )
+      let disconnect = DisconnectRequest(clientID: camera.clientID, deviceID: camera.deviceID)
+      let packet = DiscoveryDatagram(transactionID: transactionID % 255 + 1, xml: disconnect.xml)
+        .encoded()
+      try? await socket.send(
+        Datagram(bytes: packet, endpoint: Endpoint(host: camera.host, port: camera.port)))
+      return camera
+    }
+  }
+}
+
+/// A camera that accepted a discovery handshake.
+public struct DiscoveredCamera: Equatable, Sendable {
+  /// The IP address the camera answered from.
+  public var host: String
+
+  /// The UDP port the camera answered from, which carries all later traffic.
+  public var port: Int
+
+  /// The id the client chose for the connection.
+  public var clientID: Int32
+
+  /// The id the camera chose for the connection.
+  public var deviceID: Int32
+
+  /// Creates a description of a camera's answer.
+  public init(host: String, port: Int, clientID: Int32, deviceID: Int32) {
+    self.host = host
+    self.port = port
+    self.clientID = clientID
+    self.deviceID = deviceID
+  }
+}
+
+/// Why a discovery handshake failed.
+public enum DiscoveryError: Error, Equatable, Sendable {
+  /// No camera answered within the timeout.
+  case timedOut
+
+  /// The camera answered with a response code other than zero.
+  case refused(code: Int32)
+
+  /// The socket closed before a camera answered.
+  case socketClosed
+}

@@ -20,9 +20,16 @@ let package = Package(
   products: [
     .library(name: "Baichuan", targets: ["Baichuan"])
   ],
+  dependencies: [
+    .package(url: "https://github.com/apple/swift-nio.git", from: "2.105.3")
+  ],
   targets: [
     .target(
       name: "Baichuan",
+      dependencies: [
+        .product(name: "NIOCore", package: "swift-nio"),
+        .product(name: "NIOPosix", package: "swift-nio"),
+      ],
       swiftSettings: settings
     ),
     .testTarget(

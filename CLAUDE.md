@@ -14,7 +14,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Its first user is a downstream service that pins it by release tag with `exact:`.
 - Written from scratch: never copy or port code from `neolink` (AGPL-3.0) or any other project into this repository.
 - `docs/protocol.md` records what `neolink` and its forks know about the protocol; all of it is unverified until checked against the camera.
-- Nothing is implemented yet; no design is decided beyond what this file says.
+- Implemented so far: the BcUDP discovery handshake (`LocalDiscovery`); no design is decided beyond what exists and what this file says.
 - During development, build and run on the Mac only, because only the host can broadcast to the camera.
 - The library moves to Linux arm64 in the end: never use an API, framework or dependency that is unavailable on Linux.
 - Single-developer project: commit everything straight to `main`; no feature branches or pull requests.
@@ -25,9 +25,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Build: `swift build`
 - Test: `swift test`
 - One test: append `--filter <SuiteOrTestName>` to the test command.
-- Lint: `swift format lint -s -r Sources Tests Package.swift`
+- Lint: `swift format lint -s -r Sources Tests Package.swift`; fix formatting with `swift format -i -r Sources Tests Package.swift`.
+- Live tests against the camera: `BAICHUAN_LIVE_TESTS=1 swift test --filter LiveCameraTests`; they wake it, so they are skipped otherwise.
 - Use the `swift` command line on the Mac, not an Xcode project or scheme.
 - Do not build in the Linux container during development; `docker/` is kept for the later move to Linux.
+
+## Structure
+
+- `Sources/Baichuan/Discovery`: discovery datagram codec, checksum, XML messages, handshake logic and the public `LocalDiscovery`.
+- `Sources/Baichuan/Transport`: `UDPSocket`, the only code that touches swift-nio; protocol logic takes datagrams in and out so it tests without a network.
+- `Sources/Baichuan/Support`: byte helpers and `XMLNode`, a bounded parser for the XML subset the camera sends.
+- `Tests/BaichuanTests/Captures.swift`: datagrams captured from the camera; decode and encode tests must keep matching them byte for byte.
+- The only dependency is swift-nio (`NIOCore`, `NIOPosix`); Foundation is used in tests only.
 
 ## Toolchain
 
@@ -40,7 +49,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Never change the base image digest, Swift version or signing key here; change them in the downstream service's repository and copy the directory again.
 - `Package.swift` starts with `// swift-tools-version: 6.4` and sets `swiftLanguageModes: [.v6]`.
 - Every target, tests included, has the `swiftSettings` in `Package.swift`; never remove or weaken one, and never use `unsafeFlags`.
-- Commit `Package.resolved` if a dependency is ever added.
+- `Package.resolved` is committed; commit it again whenever a dependency changes.
 
 ## Conventions
 
