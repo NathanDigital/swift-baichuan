@@ -1,0 +1,201 @@
+/// The BC conversation with a camera: logging in and asking for things.
+///
+/// It reads messages from a stream and sends them through a closure, so it runs without a network.
+struct CameraSession: Sendable {
+  /// The id of the login message.
+  static let loginMessageID: UInt32 = 1
+
+  /// The id of the snapshot message.
+  static let snapshotMessageID: UInt32 = 109
+
+  /// The id of the keep-alive message the camera sends on UDP connections.
+  static let keepAliveMessageID: UInt32 = 234
+
+  /// The largest image accepted, in bytes.
+  static let maximumImageByteCount = 64 << 20
+
+  /// The messages arriving from the camera.
+  let messages: AsyncThrowingStream<BCMessage, any Error>
+
+  /// Sends one message to the camera.
+  let send: @Sendable (BCMessage) async throws -> Void
+
+  /// Logs in and returns the cipher the camera chose for the rest of the session.
+  ///
+  /// - Throws: ``CameraError/loginRejected(remainingAttempts:)`` when the camera rejects the
+  ///   credentials.
+  func logIn(username: String, password: String) async throws -> BCCipher {
+    let number: UInt16 = 0
+    try await send(
+      BCMessage(
+        id: Self.loginMessageID,
+        number: number,
+        responseCode: BCCipher.request,
+        messageClass: BCMessage.legacyClass
+      )
+    )
+    let negotiation = try await nextMessage(withID: Self.loginMessageID)
+    let encryption = try Self.xml(BCCipher.xor(negotiation.payload, offset: negotiation.channelID))
+    guard let nonce = encryption.child(named: "Encryption")?.child(named: "nonce")?.text,
+      !nonce.isEmpty
+    else { throw CameraError.malformedResponse }
+    guard
+      let cipher = BCCipher(
+        negotiationReply: negotiation.responseCode, nonce: nonce, password: password)
+    else { throw CameraError.unsupportedEncryption(code: negotiation.responseCode) }
+
+    let credentials = """
+      <?xml version="1.0" encoding="UTF-8" ?>
+      <body>
+      <LoginUser version="1.1">
+      <userName>\(String(BCCipher.md5Hex(of: username + nonce).prefix(31)))</userName>
+      <password>\(String(BCCipher.md5Hex(of: password + nonce).prefix(31)))</password>
+      <userVer>1</userVer>
+      </LoginUser>
+      <LoginNet version="1.1">
+      <type>LAN</type>
+      <udpPort>0</udpPort>
+      </LoginNet>
+      </body>
+
+      """
+    try await send(
+      BCMessage(
+        id: Self.loginMessageID,
+        number: number,
+        payload: BCCipher.xor(Array(credentials.utf8), offset: 0)
+      )
+    )
+    let reply = try await nextMessage(withID: Self.loginMessageID)
+    switch reply.responseCode {
+    case 200:
+      return cipher
+    case 401:
+      let info = try? Self.xml(BCCipher.xor(reply.payload, offset: reply.channelID))
+      let remaining = info?.child(named: "LoginErrInfo")?.child(named: "remainTimes")?.text
+      throw CameraError.loginRejected(remainingAttempts: remaining.flatMap { Int($0) })
+    default:
+      throw CameraError.requestFailed(
+        messageID: Self.loginMessageID, responseCode: reply.responseCode)
+    }
+  }
+
+  /// Asks the camera for a still image and collects it.
+  func captureStill(from stream: VideoStream, cipher: BCCipher) async throws -> StillImage {
+    let extensionXML = """
+      <?xml version="1.0" encoding="UTF-8" ?>
+      <Extension version="1.1">
+      <channelId>0</channelId>
+      </Extension>
+
+      """
+    let requestXML = """
+      <?xml version="1.0" encoding="UTF-8" ?>
+      <body>
+      <Snap version="1.1">
+      <channelId>0</channelId>
+      <logicChannel>0</logicChannel>
+      <time>0</time>
+      <fullFrame>0</fullFrame>
+      <streamType>\(stream == .main ? "main" : "sub")</streamType>
+      </Snap>
+      </body>
+
+      """
+    try await send(
+      BCMessage(
+        id: Self.snapshotMessageID,
+        number: 1,
+        extensionBytes: try cipher.encrypt(Array(extensionXML.utf8)),
+        payload: try cipher.encrypt(Array(requestXML.utf8))
+      )
+    )
+
+    var fileName = ""
+    var expectedByteCount: Int?
+    var bytes: [UInt8] = []
+    var hasSeenBinary = false
+    while true {
+      let message = try await nextMessage(withID: Self.snapshotMessageID)
+      guard message.responseCode == 200 || message.responseCode == 201 else {
+        throw CameraError.requestFailed(messageID: message.id, responseCode: message.responseCode)
+      }
+      // A message is image data when its extension says so. One without an extension is the
+      // reply that announces the image, or, once image data has started, more of it.
+      var isBinary = false
+      var encryptedByteCount: Int?
+      var announcement: XMLNode?
+      if !message.extensionBytes.isEmpty {
+        let description = try Self.xml(
+          cipher.decrypt(message.extensionBytes, offset: message.channelID))
+        isBinary = description.child(named: "binaryData")?.text == "1"
+        encryptedByteCount = description.child(named: "encryptLen").flatMap { Int($0.text) }
+      }
+      if !isBinary, !message.payload.isEmpty {
+        let body = try? Self.xml(cipher.decrypt(message.payload, offset: message.channelID))
+        announcement = body?.child(named: "Snap")
+        guard announcement != nil || (hasSeenBinary && message.extensionBytes.isEmpty) else {
+          throw CameraError.malformedResponse
+        }
+        isBinary = announcement == nil
+      }
+      if let announcement {
+        guard
+          let size = announcement.child(named: "pictureSize").flatMap({ Int($0.text) }),
+          size >= bytes.count, size <= Self.maximumImageByteCount
+        else { throw CameraError.malformedResponse }
+        expectedByteCount = size
+        fileName = announcement.child(named: "fileName")?.text ?? ""
+      } else if isBinary {
+        hasSeenBinary = true
+        var chunk = message.payload
+        if case .aes(_, encryptsBinary: true) = cipher, let encryptedByteCount {
+          guard encryptedByteCount >= 0, encryptedByteCount <= chunk.count else {
+            throw CameraError.malformedResponse
+          }
+          let decrypted = try cipher.decrypt(Array(chunk[..<encryptedByteCount]))
+          chunk.replaceSubrange(..<encryptedByteCount, with: decrypted)
+        }
+        guard bytes.count + chunk.count <= expectedByteCount ?? Self.maximumImageByteCount else {
+          throw CameraError.malformedResponse
+        }
+        bytes.append(contentsOf: chunk)
+      }
+      if message.responseCode == 201 { break }
+    }
+    guard let expectedByteCount, bytes.count == expectedByteCount else {
+      throw CameraError.incompleteImage(
+        expectedByteCount: expectedByteCount ?? 0,
+        receivedByteCount: bytes.count
+      )
+    }
+    return StillImage(bytes: bytes, fileName: fileName)
+  }
+
+  /// Returns the next message with `id`, answering keep-alives and skipping everything else.
+  private func nextMessage(withID id: UInt32) async throws -> BCMessage {
+    for try await message in messages {
+      if message.id == id { return message }
+      if message.id == Self.keepAliveMessageID {
+        try await send(
+          BCMessage(
+            id: message.id,
+            channelID: message.channelID,
+            streamType: message.streamType,
+            number: message.number,
+            responseCode: 200
+          )
+        )
+      }
+    }
+    throw CameraError.connectionClosed
+  }
+
+  private static func xml(_ bytes: [UInt8]) throws -> XMLNode {
+    guard
+      let text = String(validating: bytes, as: UTF8.self),
+      let root = XMLNode(parsing: text)
+    else { throw CameraError.malformedResponse }
+    return root
+  }
+}

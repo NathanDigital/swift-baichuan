@@ -17,7 +17,7 @@ import Testing
 
       var clientID: Int32?
       var sawDisconnect = false
-      for try await datagram in cameraSocket.inbound {
+      for await datagram in cameraSocket.inbound {
         let message = try DiscoveryDatagram(decoding: datagram.bytes)
         let root = try #require(XMLNode(parsing: message.xml))
         if let connect = root.child(named: "C2D_C") {

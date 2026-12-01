@@ -2,9 +2,9 @@
 
 A Swift library for Baichuan, the protocol that Reolink cameras and the Reolink app speak.
 
-It is at an early stage. So far it can perform the discovery handshake with a camera on the local
-network, which is the first step of a connection to a battery-powered camera. Logging in and
-fetching an image are not implemented yet.
+It is at an early stage. So far it can fetch one still image from a battery-powered camera on the
+local network, which involves waking the camera, logging in and downloading a JPEG. It has been
+tested against one camera model, an Argus Eco Ultra.
 
 ## Requirements
 
@@ -27,17 +27,29 @@ targets: [
 ```swift
 import Baichuan
 
-let camera = try await LocalDiscovery().performHandshake(withCameraUID: "THE-CAMERA-UID")
-print("camera answered from \(camera.host):\(camera.port)")
+let camera = Camera(uid: "THE-CAMERA-UID", username: "admin", password: "the-device-password")
+let image = try await camera.captureStill()
+// image.bytes is a JPEG file; image.fileName is the camera's name for it.
 ```
 
-The camera is found by its UID, which the Reolink app shows under Device Info. The request is
-broadcast on the local network, so the camera must be on the same network segment as the caller.
-A sleeping battery camera can take ten seconds or more to answer; the default timeout is 15
-seconds and can be changed through `LocalDiscovery.Configuration`.
+- The UID is shown in the Reolink app under Device Info. The password is the one set on the camera
+  itself, not a Reolink account password.
+- The camera is found by broadcasting on the local network, so it must be on the same network
+  segment as the caller. A sleeping camera can take ten seconds or more to answer.
+- `captureStill(from: .sub)` takes the image from the low-resolution stream.
+- Timeouts and the broadcast addresses are set through `camera.discovery` and
+  `camera.operationTimeout`.
 
-`performHandshake` throws `DiscoveryError.timedOut` when no camera answers and
-`DiscoveryError.refused` when the camera answers with a failure code.
+### Errors
+
+- `DiscoveryError.timedOut`: no camera with that UID answered.
+- `CameraError.loginRejected(remainingAttempts:)`: the user name or password is wrong. The camera
+  counts failed logins and reports how many remain, so do not retry with the same credentials.
+- Other `CameraError` cases cover a camera that stops answering, refuses the request or sends
+  something unreadable.
+
+`LocalDiscovery().performHandshake(withCameraUID:)` performs only the first step, which is a way to
+check that a camera is reachable without logging in.
 
 ## Development
 

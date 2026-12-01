@@ -66,7 +66,7 @@ struct DiscoveryDatagram: Equatable, Sendable {
     var bytes = Self.magic
     bytes.reserveCapacity(Self.headerLength + payload.count)
     bytes.appendLittleEndian(UInt32(truncatingIfNeeded: payload.count))
-    bytes.appendLittleEndian(1)
+    bytes.appendLittleEndian(UInt32(1))
     bytes.appendLittleEndian(transactionID)
     bytes.appendLittleEndian(DiscoveryChecksum.checksum(of: payload))
     bytes.append(contentsOf: payload)

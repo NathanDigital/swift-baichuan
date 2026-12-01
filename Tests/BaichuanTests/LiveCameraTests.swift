@@ -34,4 +34,21 @@ struct LiveCameraTests {
     #expect(camera.host == host)
     #expect(camera.port > 0)
   }
+
+  /// Fetches a still; set `BAICHUAN_LIVE_OUTPUT` to a file path to keep the image.
+  @Test func capturesAStill() async throws {
+    let camera = Camera(
+      uid: try LiveCamera.value(for: "BAICHUAN_UID"),
+      username: try LiveCamera.value(for: "BAICHUAN_USERNAME"),
+      password: try LiveCamera.value(for: "BAICHUAN_PASSWORD")
+    )
+    let image = try await camera.captureStill()
+    #expect(image.bytes.count > 10_000)
+    #expect(image.bytes.starts(with: [0xff, 0xd8]))
+    #expect(image.bytes.suffix(2) == [0xff, 0xd9])
+    #expect(image.fileName.hasSuffix(".jpg"))
+    if let path = ProcessInfo.processInfo.environment["BAICHUAN_LIVE_OUTPUT"] {
+      try Data(image.bytes).write(to: URL(fileURLWithPath: path))
+    }
+  }
 }

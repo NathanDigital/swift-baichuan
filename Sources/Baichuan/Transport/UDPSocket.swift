@@ -5,40 +5,16 @@ import NIOPosix
 struct UDPSocket: Sendable {
   private typealias Envelope = AddressedEnvelope<ByteBuffer>
 
-  /// The datagrams the socket receives.
-  struct Inbound: AsyncSequence, Sendable {
-    fileprivate let stream: NIOAsyncChannelInboundStream<AddressedEnvelope<ByteBuffer>>
-
-    /// Creates the iterator; the socket supports only one.
-    func makeAsyncIterator() -> AsyncIterator {
-      AsyncIterator(base: stream.makeAsyncIterator())
-    }
-
-    /// Iterates over received datagrams.
-    struct AsyncIterator: AsyncIteratorProtocol {
-      fileprivate var base:
-        NIOAsyncChannelInboundStream<AddressedEnvelope<ByteBuffer>>.AsyncIterator
-
-      /// Returns the next datagram, or `nil` once the socket has closed.
-      @concurrent mutating func next() async throws -> Datagram? {
-        while let envelope = try await base.next() {
-          guard let host = envelope.remoteAddress.ipAddress, let port = envelope.remoteAddress.port
-          else {
-            continue
-          }
-          return Datagram(
-            bytes: Array(buffer: envelope.data), endpoint: Endpoint(host: host, port: port))
-        }
-        return nil
-      }
-    }
-  }
+  /// How many received datagrams may wait to be read before the oldest are dropped.
+  static let inboundBufferLimit = 1024
 
   /// The local port the socket is bound to.
   let localPort: Int
 
-  /// The datagrams the socket receives.
-  let inbound: Inbound
+  /// The datagrams the socket receives; it ends when the socket closes.
+  ///
+  /// Only one task may read it at a time, and cancelling that task ends it.
+  let inbound: AsyncStream<Datagram>
 
   private let outbound: NIOAsyncChannelOutboundWriter<Envelope>
 
@@ -63,8 +39,25 @@ struct UDPSocket: Sendable {
       }
     let localPort = channel.channel.localAddress?.port ?? 0
     return try await channel.executeThenClose { inbound, outbound in
-      try await body(
-        UDPSocket(localPort: localPort, inbound: Inbound(stream: inbound), outbound: outbound))
+      let (datagrams, continuation) = AsyncStream.makeStream(
+        of: Datagram.self,
+        bufferingPolicy: .bufferingNewest(inboundBufferLimit)
+      )
+      return try await withThrowingTaskGroup(of: Void.self) { group in
+        defer { group.cancelAll() }
+        group.addTask {
+          defer { continuation.finish() }
+          for try await envelope in inbound {
+            guard let host = envelope.remoteAddress.ipAddress,
+              let port = envelope.remoteAddress.port
+            else { continue }
+            let endpoint = Endpoint(host: host, port: port)
+            continuation.yield(Datagram(bytes: Array(buffer: envelope.data), endpoint: endpoint))
+          }
+        }
+        return try await body(
+          UDPSocket(localPort: localPort, inbound: datagrams, outbound: outbound))
+      }
     }
   }
 }

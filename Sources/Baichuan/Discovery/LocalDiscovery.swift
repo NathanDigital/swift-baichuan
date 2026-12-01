@@ -41,32 +41,46 @@ public struct LocalDiscovery: Sendable {
   ///   the socket.
   public func performHandshake(withCameraUID uid: String) async throws -> DiscoveredCamera {
     let configuration = self.configuration
+    return try await UDPSocket.withSocket { socket in
+      let camera = try await Self.connect(
+        toCameraWithUID: uid, over: socket, configuration: configuration)
+      await Self.disconnect(from: camera, over: socket)
+      return camera
+    }
+  }
+
+  /// Performs the handshake over `socket` and leaves the connection open.
+  static func connect(
+    toCameraWithUID uid: String,
+    over socket: UDPSocket,
+    configuration: Configuration
+  ) async throws -> DiscoveredCamera {
     let targets = configuration.addresses.flatMap { address in
       configuration.ports.map { Endpoint(host: address, port: $0) }
     }
-    return try await UDPSocket.withSocket { socket in
-      let transactionID = UInt32.random(in: 1...255)
-      let request = ConnectRequest(
-        uid: uid,
-        clientPort: socket.localPort,
-        clientID: Int32.random(in: 1...Int32.max)
-      )
-      let camera = try await DiscoveryHandshake.perform(
-        request: request,
-        transactionID: transactionID,
-        targets: targets,
-        resendInterval: configuration.resendInterval,
-        timeout: configuration.timeout,
-        inbound: socket.inbound,
-        send: socket.send
-      )
-      let disconnect = DisconnectRequest(clientID: camera.clientID, deviceID: camera.deviceID)
-      let packet = DiscoveryDatagram(transactionID: transactionID % 255 + 1, xml: disconnect.xml)
-        .encoded()
-      try? await socket.send(
-        Datagram(bytes: packet, endpoint: Endpoint(host: camera.host, port: camera.port)))
-      return camera
-    }
+    let request = ConnectRequest(
+      uid: uid,
+      clientPort: socket.localPort,
+      clientID: Int32.random(in: 1...Int32.max)
+    )
+    return try await DiscoveryHandshake.perform(
+      request: request,
+      transactionID: UInt32.random(in: 1...255),
+      targets: targets,
+      resendInterval: configuration.resendInterval,
+      timeout: configuration.timeout,
+      inbound: socket.inbound,
+      send: socket.send
+    )
+  }
+
+  /// Tells `camera` the connection is over; a failure to send is ignored.
+  static func disconnect(from camera: DiscoveredCamera, over socket: UDPSocket) async {
+    let request = DisconnectRequest(clientID: camera.clientID, deviceID: camera.deviceID)
+    let packet = DiscoveryDatagram(transactionID: UInt32.random(in: 1...255), xml: request.xml)
+      .encoded()
+    let endpoint = Endpoint(host: camera.host, port: camera.port)
+    try? await socket.send(Datagram(bytes: packet, endpoint: endpoint))
   }
 }
 

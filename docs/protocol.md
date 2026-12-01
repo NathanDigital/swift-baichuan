@@ -177,6 +177,15 @@ Timing in neolink: a request is resent every 500 ms until answered, and abandone
 - Received packets are handed up strictly in order; packets that arrive early wait.
 - If nothing arrives for 10 s the connection is treated as dead.
 
+**Verified against the camera (2026-12-02), from one probe run that carried two short BC messages each way:**
+
+- Data and ack datagrams have the layouts above. The camera's data and acks carried our `cid` as the connection id; ours carried its `did`.
+- The camera acknowledged each data packet within about 20 ms; its acks had 0 at offsets 12 and 20 and no payload.
+- It accepted an ack from us every 10 ms with a latency field of 0, and a `C2D_HB` every second.
+- A 285 KB image arrived as 239 data packets in order with none lost, most carrying 1330 bytes, in about 0.6 s.
+- The camera's acks sometimes carried a non-zero value (340, 724) at offset 20.
+- Not yet exercised against the camera: loss, reordering and the ack payload.
+
 ## BC messages
 
 ### Header
@@ -270,6 +279,8 @@ Each byte is XORed with a byte of the fixed key `1f 2d 3c 4b 5a 69 78 ff` and wi
 - **Key:** join the login nonce, a hyphen and the plain-text password; take the MD5; write it as upper-case hex; use the first 16 characters as the key bytes.
 - **State:** the cipher restarts from the IV for every message. The extension and the payload are each encrypted separately from a fresh start. One fork confirmed the per-message reset by disassembling the official client.
 
+**Verified against the camera (2026-12-02):** all of the above. The key derivation, the IV and the fresh start for every extension and every payload decrypted the camera's messages and a whole image.
+
 ### What is encrypted
 
 - Extension and XML payload: always, with the negotiated scheme.
@@ -306,6 +317,19 @@ Step 3 payload:
 - An older form of step 1 carries a 1836-byte body: two 32-byte fields with the MD5 hex of the user name and password (31 characters and a zero byte), then zeros. Neolink now uses it only to probe whether a TCP port answers.
 - After login neolink asks for the user's abilities (message 151) and gates later requests on them.
 
+**Verified against the camera (2026-12-02), from one probe run:**
+
+- Step 1 with `0xdc12` drew a reply of class `0x6614` with a 20-byte header and response code `0xdd12` (full AES).
+- The step 2 body was 158 bytes, XOR-encrypted with offset 0, and held the XML above preceded by the XML declaration and with a newline after each tag. The nonce was 29 characters.
+- A step 3 message encrypted with the XOR scheme was understood: the camera answered it within 60 ms.
+- The answer to wrong credentials is response code **401**, not 400, in a class `0x0000` message with a 24-byte header and payload offset 0. Its XOR-encrypted body is `<body><LoginErrInfo version="1.1"><remainTimes>9</remainTimes></LoginErrInfo></body>`.
+- `remainTimes` implies the camera counts failed logins and locks out after a limit. Never retry a failed login automatically.
+- The camera pushed nothing before the login completed.
+- With the right password the hashes above are accepted: the answer is response code 200 with an XOR-encrypted body holding `DeviceInfo` and `StreamInfoList` (main stream 3840 by 2160, sub stream 896 by 512).
+- The nonce began with the same four characters in two connections minutes apart; whether it changes per connection is not established.
+- About a second after login the camera pushed messages 291, 234, 78 (`VideoInput`), 79 (`Serial`), 547 (`SirenStatusList`), 291 again and 252, all with message number 0 and class `0x0000`. Their XML is AES-encrypted. Ids 78, 79 and 547 are not in the table below.
+- A logout sent as described below, AES-encrypted, drew response code 400. The library sends no logout and ends the connection with `C2D_DISC`.
+
 **Logout** is message id 2 with the same `LoginUser` and `LoginNet` body, but with the user name and password in plain text. Neolink does not wait for a reply. On UDP, `C2D_DISC` follows.
 
 ## Operations relevant to a still image
@@ -335,9 +359,20 @@ Reply, in two parts:
 
 The JPEG is the payloads joined in order.
 
+**Verified against the camera (2026-12-02), main stream, under full AES:**
+
+- The request above is answered. Extension and payload are each AES-encrypted.
+- Every message of the reply, image data included, carried the **request's message number**, not one chosen by the camera, and class `0x0000`.
+- The first message is the `Snap` body, with `channelId`, `fileName` (`01_20261202095801000.jpg`), `time`, `pictureSize` and `utcTime`. It arrived before any image data, about a second after the request.
+- Image data came as messages of 10,000 payload bytes, each with an extension holding `binaryData` 1 and `encryptLen` equal to the payload length; the whole payload is AES-encrypted from a fresh start.
+- The last message has response code 201, an extension with `encryptLen` 0 and no payload.
+- The payloads joined are a valid 3840 by 2160 JPEG of exactly `pictureSize` bytes (285,517 and 288,318 in two runs).
+
 Three forks independently found that the image data can start arriving before the client has processed the first reply, so the client must be listening for any message 109 before it sends the request. They also reject a result shorter than `pictureSize` and cap the size they will accept.
 
 ### Keep-alive (message 234)
+
+Verified only in part: the camera pushed a header-only 234 with message number 0 about a second after login. The answer below was sent and nothing went wrong, but a connection has not been held long enough to see what happens without it.
 
 The camera sends this on UDP connections. Neolink answers with a header-only message of class `0x6414`, response code 200, and the same message number, channel and stream type.
 
@@ -455,8 +490,10 @@ These decide the first implementation and can only be answered by the test camer
 
 1. **UID.** Local discovery needs it. The app shows it under Device Info, and ours is kept in the git-ignored `camera.local.env`. Still open: can it be learned on the LAN from the `C2D_S` broadcast reply?
 2. **Discovery ports.** Partly answered: a sleeping camera cannot be reached by unicast at all, and answers a broadcast to `255.255.255.255`. Still open: which of ports 2018 and 2015 it listens on, and whether an awake camera answers unicast.
-3. **Encryption mode.** Which `0xddXX` does it return to a `0xdc12` request? A `0xdd03` reply, as from the Argus 2 sample, would be new ground.
-4. **Snapshot support.** Does it answer message 109, and does the image data come encrypted under full AES?
+3. **Encryption mode.** Answered: `0xdd12` (full AES) to a `0xdc12` request.
+4. **Snapshot support.** Answered: yes to both.
 5. **Checksum.** Answered: bit-reflected CRC-32, initial value 0, no final XOR.
 6. **Sleep.** Partly answered: it answered broadcast discovery after 9.3 s in one run and 11.9 s in another. Still open: how much more that varies, and how soon it sleeps again after a disconnect.
-7. **Ack behaviour.** What ack rate and latency value does it tolerate?
+7. **Ack behaviour.** Partly answered: an ack every 10 ms with a latency value of 0 works. Still open: how few acks it tolerates.
+8. **Logout.** What form of message 2 does it accept, and does skipping it matter?
+9. **Failed logins.** What does the camera do when `remainTimes` reaches 0, and what resets the count?

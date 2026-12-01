@@ -87,3 +87,25 @@ struct DisconnectRequest: Equatable, Sendable {
     """
   }
 }
+
+/// `C2D_HB`: the client tells the camera the connection is still wanted.
+struct HeartbeatRequest: Equatable, Sendable {
+  /// The client's id for the connection.
+  var clientID: Int32
+
+  /// The camera's id for the connection.
+  var deviceID: Int32
+
+  /// The message as XML.
+  var xml: String {
+    """
+    <P2P>
+    <C2D_HB>
+    <cid>\(clientID)</cid>
+    <did>\(deviceID)</did>
+    </C2D_HB>
+    </P2P>
+
+    """
+  }
+}

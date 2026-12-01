@@ -93,8 +93,8 @@ import Testing
     let payload = DiscoveryDatagram.obfuscate([0xff, 0xfe], transactionID: 9)
     var bytes = DiscoveryDatagram.magic
     bytes.appendLittleEndian(UInt32(payload.count))
-    bytes.appendLittleEndian(1)
-    bytes.appendLittleEndian(9)
+    bytes.appendLittleEndian(UInt32(1))
+    bytes.appendLittleEndian(UInt32(9))
     bytes.appendLittleEndian(DiscoveryChecksum.checksum(of: payload))
     bytes += payload
     #expect(throws: DiscoveryDatagram.DecodingError.invalidText) {

@@ -21,7 +21,8 @@ let package = Package(
     .library(name: "Baichuan", targets: ["Baichuan"])
   ],
   dependencies: [
-    .package(url: "https://github.com/apple/swift-nio.git", from: "2.105.3")
+    .package(url: "https://github.com/apple/swift-nio.git", from: "2.105.3"),
+    .package(url: "https://github.com/apple/swift-crypto.git", from: "5.2.0"),
   ],
   targets: [
     .target(
@@ -29,6 +30,8 @@ let package = Package(
       dependencies: [
         .product(name: "NIOCore", package: "swift-nio"),
         .product(name: "NIOPosix", package: "swift-nio"),
+        .product(name: "Crypto", package: "swift-crypto"),
+        .product(name: "CryptoExtras", package: "swift-crypto"),
       ],
       swiftSettings: settings
     ),

@@ -14,7 +14,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Its first user is a downstream service that pins it by release tag with `exact:`.
 - Written from scratch: never copy or port code from `neolink` (AGPL-3.0) or any other project into this repository.
 - `docs/protocol.md` records what `neolink` and its forks know about the protocol; all of it is unverified until checked against the camera.
-- Implemented so far: the BcUDP discovery handshake (`LocalDiscovery`); no design is decided beyond what exists and what this file says.
+- Implemented so far: the discovery handshake (`LocalDiscovery`) and fetching a still over BcUDP (`Camera.captureStill`); no design is decided beyond what exists and what this file says.
+- The camera counts failed logins (`remainTimes`): never retry a rejected login, and never run a live test with credentials that might be wrong.
 - During development, build and run on the Mac only, because only the host can broadcast to the camera.
 - The library moves to Linux arm64 in the end: never use an API, framework or dependency that is unavailable on Linux.
 - Single-developer project: commit everything straight to `main`; no feature branches or pull requests.
@@ -33,10 +34,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Structure
 
 - `Sources/Baichuan/Discovery`: discovery datagram codec, checksum, XML messages, handshake logic and the public `LocalDiscovery`.
-- `Sources/Baichuan/Transport`: `UDPSocket`, the only code that touches swift-nio; protocol logic takes datagrams in and out so it tests without a network.
+- `Sources/Baichuan/Stream`: data and ack datagram codec and `ReliableStream`, the BcUDP reliability state machine, which does no I/O.
+- `Sources/Baichuan/Messages`: `BCMessage`, its stream parser, and `BCCipher` (XOR and AES).
+- `Sources/Baichuan/Camera`: `CameraConnection` (keeps a connection alive), `CameraSession` (login and snapshot logic) and the public `Camera`.
+- `Sources/Baichuan/Transport`: `UDPSocket`, the only code that touches swift-nio.
 - `Sources/Baichuan/Support`: byte helpers and `XMLNode`, a bounded parser for the XML subset the camera sends.
-- `Tests/BaichuanTests/Captures.swift`: datagrams captured from the camera; decode and encode tests must keep matching them byte for byte.
-- The only dependency is swift-nio (`NIOCore`, `NIOPosix`); Foundation is used in tests only.
+- Protocol logic takes bytes or messages in and out and never touches the socket, so it tests without a network; keep it that way.
+- `Tests/BaichuanTests/Captures.swift` and the header fixtures in other tests are bytes captured from the camera; tests must keep matching them exactly.
+- `Tests/BaichuanTests/FakeCamera.swift` answers as the real camera was seen to; update it when the camera is seen to behave differently.
+- Never commit a capture of encrypted traffic, a nonce or a credential hash: with them the password can be guessed offline.
+- Dependencies: swift-nio (`NIOCore`, `NIOPosix`) and swift-crypto (`Crypto`, `CryptoExtras`); Foundation is imported only where swift-crypto's API needs it and in tests.
 
 ## Toolchain
 
