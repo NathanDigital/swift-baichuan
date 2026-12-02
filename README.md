@@ -1,29 +1,59 @@
 # swift-baichuan
 
-A Swift library for Baichuan, the protocol that Reolink cameras and the Reolink app speak.
+A Swift library for talking to Reolink cameras over Baichuan, the protocol the Reolink app uses.
 
-It is at an early stage. So far it can wake a battery-powered camera on the local network, log
-in, and read a still image, live video and audio, the battery state and a few details of the
-device, and read and switch the infrared lights and the floodlight. It has been tested against
-one camera model, an Argus Eco Ultra.
+It wakes a battery-powered camera on the local network, logs in, and can then:
+
+- fetch a still image
+- stream live video and audio
+- read the battery state and a few details of the device
+- read and switch the infrared lights and the floodlight
+
+Reolink publishes no specification for this protocol. The library was written by observing one
+camera, with a head start from the protocol notes of other open-source projects.
+
+## Status
+
+This is early, experimental software.
+
+- **Tested against one camera:** a Reolink Argus Eco Ultra, firmware `v3.0.0.4643_25042715`. Other
+  models may behave differently or not work at all.
+- **Tested on macOS only.** Linux is the intended target and the code avoids Apple-only APIs, but
+  it has not yet been built or run there.
+- **Local network only.** The camera is found by broadcast, so it must be on the same network
+  segment as the caller. Connecting through Reolink's servers is not implemented.
+- **Battery cameras over UDP only.** Mains-powered cameras and recorders that speak the protocol
+  over TCP are not supported.
+- **No released versions yet,** and the API may change.
+
+This project is not affiliated with or endorsed by Reolink. Use it at your own risk: it sends a
+camera messages its maker never documented.
 
 ## Requirements
 
 - Swift 6.4
-- macOS 26 or Linux
+- macOS 26
 
 ## Adding it to a package
 
 ```swift
 dependencies: [
-  .package(url: "<repository URL>", exact: "<release tag>")
+  .package(url: "https://github.com/NathanDigital/swift-baichuan.git", branch: "main")
 ],
 targets: [
   .target(name: "MyTarget", dependencies: [.product(name: "Baichuan", package: "swift-baichuan")])
 ]
 ```
 
+There are no tagged releases yet, so the example follows `main`.
+
 ## Usage
+
+You need two things from the camera:
+
+- **Its UID,** shown in the Reolink app under Device Info.
+- **Its device password,** the one set on the camera itself when it was added to the app. This is
+  not a Reolink account password.
 
 ```swift
 import Baichuan
@@ -33,8 +63,11 @@ let image = try await camera.captureStill()
 // image.bytes is a JPEG file; image.fileName is the camera's name for it.
 ```
 
-To do several things while the camera is awake, use one connection. Every connection wakes a
-battery camera, so one connection costs less power than several.
+A sleeping camera can take 20 seconds to answer, so the first call is slow.
+
+### Doing several things in one connection
+
+Every connection wakes a battery camera, so one connection costs less power than several.
 
 ```swift
 let (image, battery, info) = try await camera.withConnection { connection in
@@ -45,8 +78,12 @@ let (image, battery, info) = try await camera.withConnection { connection in
 print("\(info.type): battery at \(battery.percentage)%, \(battery.chargeStatus.rawValue)")
 ```
 
-`camera.batteryStatus()` and `camera.deviceInfo()` each do one thing over a connection of their
-own, as `camera.captureStill()` does.
+- `captureStill(from: .sub)` takes the image from the low-resolution stream.
+- `camera.captureStill()`, `camera.batteryStatus()` and `camera.deviceInfo()` each do one thing
+  over a connection of their own.
+- A connection runs one operation at a time and cannot be shared between tasks.
+- Timeouts and the broadcast addresses are set through `camera.discovery` and
+  `camera.operationTimeout`.
 
 ### Live video
 
@@ -109,27 +146,55 @@ try await camera.withConnection { connection in
   a second or two.
 - On a camera without a floodlight, `isFloodlightOn()` fails with `CameraError.timedOut`.
 
-- The UID is shown in the Reolink app under Device Info. The password is the one set on the camera
-  itself, not a Reolink account password.
-- The camera is found by broadcasting on the local network, so it must be on the same network
-  segment as the caller. A sleeping camera can take 20 seconds to answer.
-- `captureStill(from: .sub)` takes the image from the low-resolution stream.
-- Timeouts and the broadcast addresses are set through `camera.discovery` and
-  `camera.operationTimeout`.
-
 ### Errors
 
 - `DiscoveryError.timedOut`: no camera with that UID answered within `camera.discovery.timeout`
-  (30 seconds by default; a sleeping camera can take 20).
-- `CameraError.loginRejected(remainingAttempts:)`: the user name or password is wrong. The camera
-  counts failed logins and reports how many remain, so do not retry with the same credentials.
-- Other `CameraError` cases cover a camera that stops answering, refuses the request or sends
+  (30 seconds by default).
+- `CameraError.loginRejected(remainingAttempts:)`: the user name or password is wrong.
+- Other `CameraError` cases cover a camera that stops answering, refuses a request or sends
   something unreadable.
 
-`LocalDiscovery().performHandshake(withCameraUID:)` performs only the first step, which is a way to
-check that a camera is reachable without logging in.
+`LocalDiscovery().performHandshake(withCameraUID:)` performs only the first step, which is a way
+to check that a camera is reachable without logging in.
+
+## Failed logins are counted
+
+The camera counts wrong passwords and reports how many attempts remain. Its settings suggest it
+locks logins for a time after ten failures.
+
+- The library never retries a rejected login.
+- Do not retry in your own code with credentials that have just been rejected.
 
 ## Development
 
-See `CLAUDE.md` for the build, test and lint commands, and `docs/protocol.md` for what is known
-about the protocol.
+```sh
+swift build
+swift test
+swift format lint -s -r Sources Tests Package.swift
+```
+
+- The tests need no camera. They run against captured packet headers and a fake camera that
+  answers as the real one was seen to.
+- Tests against a real camera are skipped unless `BAICHUAN_LIVE_TESTS=1` is set. They read the
+  camera's details from a git-ignored `camera.local.env` at the package root, with the keys
+  `BAICHUAN_HOST` (the camera's IP address), `BAICHUAN_UID`, `BAICHUAN_USERNAME` and
+  `BAICHUAN_PASSWORD`. They wake the camera, switch its
+  floodlight on and off, and change its infrared setting and put it back.
+- [`docs/protocol.md`](docs/protocol.md) records what is known about the protocol and marks what
+  has been verified against the camera.
+- `CLAUDE.md` holds the project's working rules. The toolchain is pinned to Swift 6.4.2 through
+  `.swift-version`.
+
+Never commit a camera's UID, password, or a capture of its traffic. Encrypted traffic together
+with the login exchange is enough to guess a password offline.
+
+## Acknowledgements
+
+The starting map of the protocol came from the published notes and field names of
+[neolink](https://github.com/QuantumEntangledAndy/neolink) and its forks, and one message id from
+[reolink_aio](https://github.com/starkillerOG/reolink_aio). This library contains no code from
+either; everything in it was written from scratch and checked against a camera.
+
+## Licence
+
+Apache License 2.0. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).

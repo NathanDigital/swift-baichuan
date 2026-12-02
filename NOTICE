@@ -1,0 +1,8 @@
+swift-baichuan
+Copyright 2026 Nathan Dunn
+
+This product is licensed under the Apache License, Version 2.0; see LICENSE.
+
+It was written from scratch. What it knows of the Baichuan protocol comes from
+observing a camera and from the published protocol notes of the neolink and
+reolink_aio projects; it contains no code from either.

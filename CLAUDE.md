@@ -21,6 +21,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - During development, build and run on the Mac only, because only the host can broadcast to the camera.
 - The library moves to Linux arm64 in the end: never use an API, framework or dependency that is unavailable on Linux.
 - Single-developer project: commit everything straight to `main`; no feature branches or pull requests.
+- Public repository: `github.com/NathanDigital/swift-baichuan`, Apache-2.0; `LICENSE` is the unmodified licence text and the copyright line is in `NOTICE`.
+- Everything committed is public: no private names, addresses, hosts or details of other projects beyond what is already here.
 - Keep this file short: one single-line directive per line, and update it when the structure or a rule changes.
 
 ## Commands
