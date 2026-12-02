@@ -41,7 +41,7 @@ camera messages its maker never documented.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/NathanDigital/swift-baichuan.git", .upToNextMinor(from: "0.1.0"))
+  .package(url: "https://github.com/NathanDigital/swift-baichuan.git", .upToNextMinor(from: "0.1.1"))
 ],
 targets: [
   .target(name: "MyTarget", dependencies: [.product(name: "Baichuan", package: "swift-baichuan")])
@@ -67,7 +67,7 @@ let image = try await camera.captureStill()
 // image.bytes is a JPEG file; image.fileName is the camera's name for it.
 ```
 
-A sleeping camera can take 20 seconds to answer, so the first call is slow.
+A sleeping camera takes about 2 seconds to wake and answer, so the first call is the slowest.
 
 ### Doing several things in one connection
 

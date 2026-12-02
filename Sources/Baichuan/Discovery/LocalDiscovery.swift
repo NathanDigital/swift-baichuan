@@ -16,11 +16,14 @@ public struct LocalDiscovery: Sendable {
     public var ports = [2018, 2015]
 
     /// How long to wait before sending the request again.
-    public var resendInterval: Duration = .milliseconds(500)
+    ///
+    /// The default is the official app's. A sleeping battery camera answered in about 2 seconds
+    /// at 200 milliseconds or less, and in 7 to 20 seconds at 500 milliseconds.
+    public var resendInterval: Duration = .milliseconds(100)
 
     /// How long to wait for the camera before giving up.
     ///
-    /// A sleeping battery camera has been seen to take 20 seconds to answer.
+    /// A sleeping battery camera usually answers in about 2 seconds.
     public var timeout: Duration = .seconds(30)
 
     /// Creates the default settings.

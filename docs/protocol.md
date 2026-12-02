@@ -108,7 +108,7 @@ This is the only path needed on the LAN.
 - `rsp` is 0 on success; -3 has been seen on failure.
 - `timer` is not understood. The names suggest a default timeout, heartbeat interval and heartbeat timeout in milliseconds.
 
-Timing in neolink: a request is resent every 500 ms until answered, and abandoned after 15 s.
+Timing in neolink: a request is resent every 500 ms until answered, and abandoned after 15 s. The official app resends every 100 ms, which wakes a sleeping camera much sooner; see "Sleep and wake".
 
 **Verified against the camera (2026-12-02), from one probe run with a throwaway script:**
 
@@ -497,6 +497,26 @@ Verified against the camera (2026-12-02).
 
 Neolink has no explicit wake message. A battery camera stays awake while a client is connected, so neolink saves power by disconnecting when idle and reconnecting on demand. How quickly a sleeping camera answers discovery is not documented.
 
+**Verified against the camera (2026-12-02), from the official iOS app and a throwaway probe:**
+
+- With the router's internet connection unplugged, the app showed a first image from a sleeping camera in under 2 s, so the wake is local and needs none of Reolink's servers.
+- The app wakes the camera with the same `C2D_C` broadcast, sent to port 2015 only and never to 2018, two datagrams every 100 ms. Its bursts ended after 1.5 s and 2.0 s.
+- The app's `C2D_C` has `<p>IOS</p>` and two more fields after it: an empty `<pl></pl>` and `<lver>3</lver>`. Each datagram came from a different source port, with one fixed port in `<cli><port>`. Its `tid` was above 100,000 and rose by 16 between connections, as did `cid` (by 16,000) and the port (by 16).
+- How often the request is sent decides how soon a sleeping camera answers. Each trial followed 150 s of sending nothing, using the library's own `C2D_C`:
+
+| Interval between sends | Time to `D2C_C_R` | Sends |
+|---|---|---|
+| 20 ms | 2.06 s | 103 |
+| 50 ms | 1.58 s | 32 |
+| 100 ms (four trials) | 1.72 s to 2.49 s | 18 to 25 |
+| 200 ms | 2.09 s | 11 |
+| 500 ms (two trials) | 7.17 s both times | 15 |
+
+- So the camera needs about 2 s however fast the request is repeated, and something between 200 ms and 500 ms makes it far slower. Why is not established; it is not a count of datagrams.
+- Port 2018 makes no difference: 100 ms and 500 ms gave the same times with and without it. The app's extra fields make none either (1.89 s with them).
+- An awake camera answers ping, in 60 ms to 300 ms. One pinged every 8 s after a session was still answering minutes later, while cameras left alone for 150 s behaved as asleep. That suggests a ping holds it awake, but it has not been tested on its own.
+- That the camera was asleep before each trial rests on the 150 s of silence and on the 500 ms trials being slow; nothing checked it directly.
+
 ## Live video
 
 Not needed for a still, but it is the fallback if snapshot is refused: a key frame from the stream can be decoded into an image.
@@ -621,11 +641,11 @@ A theme across forks: upstream neolink trusts lengths from the wire and can pani
 These decide the first implementation and can only be answered by the test camera.
 
 1. **UID.** Local discovery needs it. The app shows it under Device Info, and ours is kept in the git-ignored `camera.local.env`. Still open: can it be learned on the LAN from the `C2D_S` broadcast reply?
-2. **Discovery ports.** Partly answered: a sleeping camera cannot be reached by unicast at all, and answers a broadcast to `255.255.255.255`. Still open: which of ports 2018 and 2015 it listens on, and whether an awake camera answers unicast.
+2. **Discovery ports.** Partly answered: a sleeping camera cannot be reached by unicast at all, and answers a broadcast to `255.255.255.255`. The official app broadcasts to port 2015 only, and leaving out 2018 changed nothing. Still open: whether anything listens on 2018, and whether an awake camera answers unicast.
 3. **Encryption mode.** Answered: `0xdd12` (full AES) to a `0xdc12` request.
 4. **Snapshot support.** Answered: yes to both.
 5. **Checksum.** Answered: bit-reflected CRC-32, initial value 0, no final XOR.
-6. **Sleep.** Partly answered: a sleeping camera answered broadcast discovery after 9.3 s, 11.9 s and 19.8 s in three runs, and once not within 15 s; the library waits 30 s. A camera used seconds earlier answers in 2 to 3 s. Still open: how soon it sleeps again after a disconnect.
+6. **Sleep.** Partly answered: a sleeping camera answers broadcast discovery in about 2 s when the request is sent every 100 ms, as the official app does, and the library now does the same. Sent every 500 ms it took 7.2 s, 9.3 s, 11.9 s and 19.8 s, and once did not answer within 15 s; the library waits 30 s. Still open: how soon it sleeps again after a disconnect, and whether a ping keeps it awake.
 7. **Ack behaviour.** Partly answered: an ack every 10 ms with a latency value of 0 works. Still open: how few acks it tolerates.
 8. **Logout.** What form of message 2 does it accept, and does skipping it matter?
 9. **Failed logins.** Partly answered: the general settings hold `allowedTimes` 10 and `lockTime` 300, which suggest a 300-second lock after ten failures. Still open: whether that is what happens, and what resets the count.
