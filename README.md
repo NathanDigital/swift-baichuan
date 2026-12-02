@@ -24,7 +24,7 @@ This is early, experimental software.
   segment as the caller. Connecting through Reolink's servers is not implemented.
 - **Battery cameras over UDP only.** Mains-powered cameras and recorders that speak the protocol
   over TCP are not supported.
-- **No released versions yet,** and the API may change.
+- **Version 0.x.** The API may change between minor versions until 1.0.
 
 This project is not affiliated with or endorsed by Reolink. Use it at your own risk: it sends a
 camera messages its maker never documented.
@@ -38,14 +38,15 @@ camera messages its maker never documented.
 
 ```swift
 dependencies: [
-  .package(url: "https://github.com/NathanDigital/swift-baichuan.git", branch: "main")
+  .package(url: "https://github.com/NathanDigital/swift-baichuan.git", .upToNextMinor(from: "0.1.0"))
 ],
 targets: [
   .target(name: "MyTarget", dependencies: [.product(name: "Baichuan", package: "swift-baichuan")])
 ]
 ```
 
-There are no tagged releases yet, so the example follows `main`.
+Minor versions may break the API before 1.0, so the example stays within one. Use `exact:` to pin
+a single release.
 
 ## Usage
 
