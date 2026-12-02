@@ -391,6 +391,64 @@ The camera sends this on UDP connections. Neolink answers with a header-only mes
 
 `BatteryInfo` fields: `channelId`, `chargeStatus` (`charging`, `chargeComplete`, `none`), `adapterStatus` (`solarPanel` seen), `voltage`, `current`, `temperature`, `batteryPercent`, `lowPower`, `batteryVersion`.
 
+### Clock and general settings (messages 104 and 105)
+
+Verified against the camera (2026-12-02) with the probe script; neolink supplied the field names and the sign of `timeZone`. The library does not implement the clock: it was built and then removed as not needed, and these notes are kept for reference.
+
+- **104** with an extension holding `channelId` 0 and no payload is answered with:
+
+```xml
+<body>
+  <SystemGeneral version="1.1">
+    <timeZone>-36000</timeZone>
+    <osdFormat>DMY</osdFormat>
+    <year>2026</year><month>12</month><day>2</day>
+    <hour>10</hour><minute>56</minute><second>33</second>
+    <deviceId>0</deviceId>
+    <timeFormat>1</timeFormat>
+    <language>English</language>
+    <deviceName>NAME</deviceName>
+    <loginLock>1</loginLock>
+    <lockTime>300</lockTime>
+    <allowedTimes>10</allowedTimes>
+  </SystemGeneral>
+  <Norm version="1.1"><norm>NTSC</norm></Norm>
+</body>
+```
+
+- `timeZone` counts seconds **west** of UTC: -36000 is ten hours east.
+- The date and time fields are the camera's local wall clock **including daylight saving time**, which `timeZone` leaves out. In a UTC+10 zone during daylight saving the camera showed UTC+11 time with `timeZone` still -36000. Where the daylight saving setting lives is not established.
+- Numbers are not zero-padded.
+- **105** with the same extension and the `SystemGeneral` element alone, with its time fields changed, is answered with a header-only 200, and a 104 straight after shows the new time. Writing every field back as read kept the name and the rest.
+- **A 105 sent in the first second after login is answered 400.** In one run writes at 0.18 s, 0.38 s and 0.62 s after the login reply were refused and those from 0.95 s on were accepted, with identical content. A client that sets the clock straight after login must wait or try again.
+- `loginLock`, `lockTime` and `allowedTimes` look like the failed-login lockout: 10 attempts, then 300 seconds. That fits the `remainTimes` of 9 after one failure. The reading is ours and the lockout itself has not been tried.
+
+### Daylight saving time (message 106)
+
+Verified against the camera (2026-12-02), read only. The message is not in neolink; the `reolink_aio` project reads it.
+
+- **106** with an extension holding `channelId` 0 and no payload is answered with:
+
+```xml
+<body>
+  <Dst version="1.1">
+    <enable>1</enable>
+    <offset>1</offset>
+    <startMonth>10</startMonth><startWeekIndex>1</startWeekIndex><startWeekday>Sunday</startWeekday>
+    <startHour>2</startHour><startMinute>0</startMinute><startSecond>0</startSecond>
+    <endMonth>4</endMonth><endWeekIndex>1</endWeekIndex><endWeekday>Sunday</endWeekday>
+    <endHour>3</endHour><endMinute>0</endMinute><endSecond>0</endSecond>
+    <version>1</version>
+  </Dst>
+</body>
+```
+
+- This is the rule behind the hour's difference noted under the clock: daylight saving is on, adds `offset` hours, and runs from the first Sunday of October at 02:00 to the first Sunday of April at 03:00.
+- The camera holds no time zone name. The offset in message 104 and this rule are all it knows.
+- The message that writes it is not established and nothing has been written.
+- `weekIndex` is read as the occurrence of the weekday in the month, with 5 taken to mean the last. Only 1 has been seen, so that reading of 5 is a guess, as is the unit of `offset` being hours.
+- Read that way, this rule and the offset in message 104 reproduce the time zone database's local time for Sydney at every quarter hour of 2026, except in the hour the clock shows twice.
+
 ### Infrared and status lights (messages 208 and 209)
 
 Verified against the camera (2026-12-02); neolink supplied only the field names.
@@ -570,4 +628,5 @@ These decide the first implementation and can only be answered by the test camer
 6. **Sleep.** Partly answered: a sleeping camera answered broadcast discovery after 9.3 s, 11.9 s and 19.8 s in three runs, and once not within 15 s; the library waits 30 s. A camera used seconds earlier answers in 2 to 3 s. Still open: how soon it sleeps again after a disconnect.
 7. **Ack behaviour.** Partly answered: an ack every 10 ms with a latency value of 0 works. Still open: how few acks it tolerates.
 8. **Logout.** What form of message 2 does it accept, and does skipping it matter?
-9. **Failed logins.** What does the camera do when `remainTimes` reaches 0, and what resets the count?
+9. **Failed logins.** Partly answered: the general settings hold `allowedTimes` 10 and `lockTime` 300, which suggest a 300-second lock after ten failures. Still open: whether that is what happens, and what resets the count.
+10. **Daylight saving time.** Answered for reading: message 106. Still open: which message writes it.

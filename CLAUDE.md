@@ -15,6 +15,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Written from scratch: never copy or port code from `neolink` (AGPL-3.0) or any other project into this repository.
 - `docs/protocol.md` records what `neolink` and its forks know about the protocol; all of it is unverified until checked against the camera.
 - Implemented so far: the discovery handshake (`LocalDiscovery`), and over a logged-in BcUDP connection (`Camera.withConnection`) a still, the battery state, the login reply's device details, live video (`withVideoStream`), and reading and switching the infrared lights and the floodlight; no design is decided beyond what exists and what this file says.
+- Reading and setting the clock was built and removed as not needed; `docs/protocol.md` keeps what was learned (messages 104 to 106).
 - The library delivers encoded frames (H.264 or H.265 in Annex B, AAC with ADTS); decoding, muxing and serving browsers are the caller's job.
 - The camera counts failed logins (`remainTimes`): never retry a rejected login, and never run a live test with credentials that might be wrong.
 - During development, build and run on the Mac only, because only the host can broadcast to the camera.
@@ -41,6 +42,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Anything that must reach the camera when a task is cancelled (stopping a stream, disconnecting) runs in an unstructured `Task`, as `Camera.withConnection` does.
 - The camera only pushes the floodlight's state (message 291); `CameraSession` keeps the latest pushes as they pass so a later question can be answered.
 - A setting is changed by reading the camera's XML, changing one field and writing all of it back (`XMLNode.serialized`), so unknown fields survive.
+- Never send a message id to the camera without knowing what it does: some ids act (23 reboots, 103 formats the SD card). Take ids from a source, never from a scan.
+- The camera refuses some writes for about a second after login; when a write that works in a probe fails in the library, compare timing before content.
 - Live tests that change a camera setting must put it back even when they fail.
 - `Camera.Connection` is deliberately not `Sendable`: only one task may read the message stream, so operations on a connection run one at a time.
 - `Sources/Baichuan/Media`: the public media packet types and `BcMediaParser`, which cuts the live stream's bytes into packets.
