@@ -1,5 +1,7 @@
 # swift-baichuan
 
+[![CI](https://github.com/NathanDigital/swift-baichuan/actions/workflows/ci.yml/badge.svg)](https://github.com/NathanDigital/swift-baichuan/actions/workflows/ci.yml)
+
 A Swift library for talking to Reolink cameras over Baichuan, the protocol the Reolink app uses.
 
 It wakes a battery-powered camera on the local network, logs in, and can then:

@@ -38,6 +38,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Linux test and lint: the same command with `swift test --scratch-path .build-linux` or the lint command in place of the build.
 - The Mac builds into `.build` and the container into `.build-linux`; never point both at one directory.
 - Run the Linux build and tests before tagging a release and after adding platform-specific code.
+- CI (`.github/workflows/ci.yml`) builds, tests and lints on Linux arm64 in the `docker/` image on every push to `main` and every pull request; it never runs live camera tests and holds no secrets.
+- Pin every GitHub Action to a commit SHA with its version in a comment.
 - If the container stalls fetching dependencies, mount a copy of the Mac's `~/Library/Caches/org.swift.swiftpm` at `/root/.cache/org.swift.swiftpm`.
 - Never hide a long command's progress behind an output filter; run it in the background with its output visible.
 
