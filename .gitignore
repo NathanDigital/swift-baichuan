@@ -1,5 +1,6 @@
 # SwiftPM
 .build/
+.build-linux/
 .swiftpm/
 Packages/
 *.swiftmodule

@@ -18,8 +18,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Reading and setting the clock was built and removed as not needed; `docs/protocol.md` keeps what was learned (messages 104 to 106).
 - The library delivers encoded frames (H.264 or H.265 in Annex B, AAC with ADTS); decoding, muxing and serving browsers are the caller's job.
 - The camera counts failed logins (`remainTimes`): never retry a rejected login, and never run a live test with credentials that might be wrong.
-- During development, build and run on the Mac only, because only the host can broadcast to the camera.
-- The library moves to Linux arm64 in the end: never use an API, framework or dependency that is unavailable on Linux.
+- Develop on the Mac, because only the host can broadcast to the camera; the Linux container builds the package and runs the offline tests but cannot reach the camera.
+- The release target is Linux arm64: never use an API, framework or dependency that is unavailable on Linux.
 - Single-developer project: commit everything straight to `main`; no feature branches or pull requests.
 - Public repository: `github.com/NathanDigital/swift-baichuan`, Apache-2.0; `LICENSE` is the unmodified licence text and the copyright line is in `NOTICE`.
 - Everything committed is public: no private names, addresses, hosts or details of other projects beyond what is already here.
@@ -33,7 +33,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Lint: `swift format lint -s -r Sources Tests Package.swift`; fix formatting with `swift format -i -r Sources Tests Package.swift`.
 - Live tests against the camera: `BAICHUAN_LIVE_TESTS=1 swift test --filter LiveCameraTests`; they wake it, so they are skipped otherwise.
 - Use the `swift` command line on the Mac, not an Xcode project or scheme.
-- Do not build in the Linux container during development; `docker/` is kept for the later move to Linux.
+- Linux image: `docker build -t swift-baichuan-build:swift-6.4.2 docker`
+- Linux build: `docker run --rm -v "$PWD":/src -w /src swift-baichuan-build:swift-6.4.2 swift build --build-tests --scratch-path .build-linux`
+- Linux test and lint: the same command with `swift test --scratch-path .build-linux` or the lint command in place of the build.
+- The Mac builds into `.build` and the container into `.build-linux`; never point both at one directory.
+- Run the Linux build and tests before tagging a release and after adding platform-specific code.
+- If the container stalls fetching dependencies, mount a copy of the Mac's `~/Library/Caches/org.swift.swiftpm` at `/root/.cache/org.swift.swiftpm`.
+- Never hide a long command's progress behind an output filter; run it in the background with its output visible.
 
 ## Structure
 

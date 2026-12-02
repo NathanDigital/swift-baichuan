@@ -18,10 +18,11 @@ This is early, experimental software.
 
 - **Tested against one camera:** a Reolink Argus Eco Ultra, firmware `v3.0.0.4643_25042715`. Other
   models may behave differently or not work at all.
-- **Tested on macOS only.** Linux is the intended target and the code avoids Apple-only APIs, but
-  it has not yet been built or run there.
+- **Tested with a camera on macOS only.** On Linux (Ubuntu 26.04, arm64) the package builds and
+  its offline tests pass, but it has not yet been run against a camera there.
 - **Local network only.** The camera is found by broadcast, so it must be on the same network
-  segment as the caller. Connecting through Reolink's servers is not implemented.
+  segment as the caller. From inside a container that is expected to need host networking, which
+  has not been tested. Connecting through Reolink's servers is not implemented.
 - **Battery cameras over UDP only.** Mains-powered cameras and recorders that speak the protocol
   over TCP are not supported.
 - **Version 0.x.** The API may change between minor versions until 1.0.
@@ -32,7 +33,7 @@ camera messages its maker never documented.
 ## Requirements
 
 - Swift 6.4
-- macOS 26
+- macOS 26 or Linux
 
 ## Adding it to a package
 
